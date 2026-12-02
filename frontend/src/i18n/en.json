@@ -2219,5 +2219,8 @@
   "Thêm nhà cung cấp mới": "Add a new provider",
   "Thẻ phía trên sửa tại chỗ từng nhà cung cấp. Mục này chỉ dùng khi thêm một nhà cung cấp chưa từng có trong chuỗi.": "The cards above edit each provider in place. Use this section only to add a provider that is not in the chain yet.",
   "Nhà cung cấp chưa có trong chuỗi": "Provider not in the chain yet",
-  "Thứ tự": "Order"
+  "Thứ tự": "Order",
+  "Mỗi dòng một API key": "One API key per line",
+  "Đã lưu": "Saved",
+  "khóa": "keys"
 }
