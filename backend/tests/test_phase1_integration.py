@@ -607,6 +607,7 @@ def test_admin_ai_config_is_runtime_backed_allowlisted_and_stores_only_encrypted
     compatible_id = compatible_body["config_id"]
     assert compatible_body["provider_name"] == "Synthetic Compatible"
     assert compatible_body["api_key_configured"] is True and compatible_body["api_key_hint"].endswith("7890")
+    assert compatible_body["api_key_count"] == 1
     assert "api_key" not in compatible_body and "api_key_ciphertext" not in compatible_body
     listed = client.get("/v1/admin/ai/config", headers=admin).json()
     listed_compatible = next(item for item in listed if item["config_id"] == compatible_id)
@@ -620,9 +621,11 @@ def test_admin_ai_config_is_runtime_backed_allowlisted_and_stores_only_encrypted
     assert active["config"]["api_key_configured"] is True
     assert "api_key" not in active["config"] and "api_key_ciphertext" not in active["config"]
     with engine.connect() as conn:
-        stored = conn.execute(text("SELECT provider_name, api_key_ciphertext FROM app_private.ai_configuration_versions WHERE config_id=:id"), {"id": compatible_id}).mappings().one()
+        stored = conn.execute(text("SELECT provider_name, api_key_ciphertext, api_key_ciphertexts FROM app_private.ai_configuration_versions WHERE config_id=:id"), {"id": compatible_id}).mappings().one()
     assert stored["provider_name"] == "Synthetic Compatible"
-    assert stored["api_key_ciphertext"] and "provider-key-1234567890" not in stored["api_key_ciphertext"]
+    assert stored["api_key_ciphertext"] is None
+    assert len(stored["api_key_ciphertexts"]) == 1
+    assert "provider-key-1234567890" not in str(stored["api_key_ciphertexts"])
     from app.api import admin as admin_module
     seen_runtime = {}
     async def fake_connection_test(runtime):
@@ -4374,3 +4377,58 @@ def test_admin_can_toggle_and_reorder_active_fallback_chain(client, seed, monkey
     assert model == "backupA", "không được sửa nội dung phiên bản khi đổi chuỗi"
 
     assert chain([backup_a], headers(seed["hr"])).status_code == 403
+
+
+def test_admin_stores_multiple_provider_keys_in_order_and_reuses_them(client, seed, monkeypatch):
+    """Nhiều API key của một nhà cung cấp: mã hoá từng khóa, giữ thứ tự, dùng lại được."""
+    from cryptography.fernet import Fernet
+
+    from app.core.config import settings
+    from app.services.ai_secrets import decrypt_api_keys
+
+    monkeypatch.setattr(settings, "AI_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setattr(settings, "ALLOW_EXTERNAL_API", False)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO app_private.user_role_assignments(user_id,role_code) VALUES (:id,'ADMIN')"),
+                     {"id": seed["other"]})
+    admin = headers(seed["other"])
+
+    keys = ["first-key-1111", "second-key-2222", "third-key-3333"]
+    payload = {"provider": "compatible", "provider_name": "Multi Key", "model_name": "vendor/custom-model",
+               "api_base": "http://127.0.0.1:11435/v1", "api_keys": keys, "temperature_default": 0.2}
+    created = client.post("/v1/admin/ai/config", headers=admin, json=payload)
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["api_key_configured"] is True
+    assert body["api_key_count"] == 3
+    assert body["api_key_hint"].endswith("1111"), "hint lấy theo khóa đầu"
+    assert "first-key-1111" not in created.text and "second-key-2222" not in created.text
+
+    with engine.connect() as conn:
+        stored = conn.execute(text("""
+            SELECT api_key_ciphertext, api_key_ciphertexts FROM app_private.ai_configuration_versions
+            WHERE config_id=:id
+        """), {"id": body["config_id"]}).mappings().one()
+    assert stored["api_key_ciphertext"] is None, "phiên bản mới chỉ dùng cột danh sách"
+    assert len(stored["api_key_ciphertexts"]) == 3
+    assert "first-key-1111" not in str(stored["api_key_ciphertexts"])
+    assert decrypt_api_keys(stored["api_key_ciphertexts"]) == keys, "giữ đúng thứ tự khóa để xoay vòng"
+
+    listed = client.get("/v1/admin/ai/config", headers=admin).json()
+    assert next(item for item in listed if item["config_id"] == body["config_id"])["api_key_count"] == 3
+
+    assert client.post(f"/v1/admin/ai/config/{body['config_id']}/enable", headers=admin).status_code == 200
+    active = client.get("/v1/admin/ai/active-config", headers=admin).json()["config"]
+    assert active["api_key_count"] == 3
+
+    reused = client.post("/v1/admin/ai/config", headers=admin, json={
+        **{k: v for k, v in payload.items() if k != "api_keys"},
+        "reuse_config_id": body["config_id"],
+    })
+    assert reused.status_code == 201, reused.text
+    assert reused.json()["api_key_count"] == 3, "dùng lại Base URL phải chép cả danh sách khóa"
+
+    both = client.post("/v1/admin/ai/config", headers=admin, json={
+        **payload, "api_key": "single-key-4444",
+    })
+    assert both.status_code == 400

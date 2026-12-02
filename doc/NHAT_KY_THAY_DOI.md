@@ -9,6 +9,41 @@ nhánh đang làm, (3) push lên nhánh đó. Nhánh chung duy nhất của dự
 `freebuff/1434fda45407dc1a68600843` (nhánh `feature/ux-finish-application` đã được
 bỏ; nội dung của nó nằm trọn trong nhánh chung).
 
+## 2026-12-02 — Nhiều API key cho một nhà cung cấp, xoay vòng khi bị từ chối
+
+**Vấn đề.** Mỗi phiên bản cấu hình chỉ giữ một `api_key_ciphertext`, nên một nhà cung cấp
+có nhiều khóa (nhiều project, nhiều hạn mức) phải khai báo thành nhiều phiên bản trùng
+Base URL. Khi khóa đầu hết hạn mức, tác vụ hỏng dù còn khóa khác dùng được.
+
+**Thay đổi.**
+- Migration `00047_multi_provider_api_keys.sql` thêm cột `api_key_ciphertexts JSONB` (tối đa
+  10 phần tử), chuyển các khóa cũ vào danh sách và cập nhật view công khai thêm
+  `api_key_count`; cột `api_key_ciphertext` cũ chỉ còn để đọc phiên bản trước migration.
+- `POST /v1/admin/ai/config` nhận `api_keys: string[]` (mỗi dòng một khóa), vẫn nhận `api_key`
+  cũ; gửi cả hai bị 400. Mỗi khóa được mã hoá Fernet riêng, giữ đúng thứ tự, hint hiển thị
+  theo khóa đầu. `reuse_config_id` chép cả danh sách.
+- Runtime trả thêm `api_key_count`; `active-config`, danh sách cấu hình và test kết nối đều
+  đọc danh sách. Kích hoạt phiên bản kiểm tra giải mã được **mọi** khóa đã lưu.
+- Gọi nhà cung cấp và nút "Test kết nối" dùng khóa đầu; gặp 401/403/429 thì thử khóa kế tiếp
+  (ghi log `Rotating provider API key`), hết khóa mới trả lỗi.
+- Thẻ nhà cung cấp: ô API Key thành nhiều dòng, helper hiện "Đã lưu N khóa ••••1234".
+
+**Đã chạy.** Backend `pytest backend/tests -q` trên DB trắng (đã dựng lại để áp 00047) —
+**1198 passed, 0 skipped**. Test mới: lưu 3 khóa giữ thứ tự + giải mã đúng + không lộ plaintext
++ `api_key_count` ở danh sách/active + dùng lại khóa; xoay vòng ở `test_provider_connection`
+và ở `_call_llm` (401 khóa đầu → 200 khóa hai). Kiểm ngược ba lần, mỗi lần đỏ đúng test:
+chỉ lưu khóa đầu, tắt xoay vòng ở Test kết nối, tắt xoay vòng ở lượt gọi thật.
+`ruff` phạm vi CI sạch. Frontend: `npm run type-check` sạch, `eslint` sạch, `test:i18n` 6/6,
+`test:unit` 277/277.
+
+**Đã xem trên trình duyệt** (API giả lập): thẻ hiện "Đã lưu 3 khóa ••••9999", ô API Key nhiều
+dòng một hàng, hàng nút vẫn thẳng giữa hai thẻ — `preview-shots/multi-key-1440.png` (không commit).
+
+**Chưa kiểm.** Chưa gọi nhà cung cấp thật nên chưa xác nhận xoay vòng ngoài đời; chỉ xoay khi
+401/403/429, không xoay khi 5xx/timeout. Chưa áp migration lên Supabase — số `00047` là số trống
+kế tiếp sau `00046`, cần người điều phối xác nhận trước khi gộp. Chưa bấm Lưu thẻ thật trên UI,
+chưa thử 390 px cho ô nhiều dòng.
+
 ## 2026-12-02 — Thẻ nhà cung cấp LLM sửa tại chỗ, thay cho chuỗi chỉ đọc
 
 **Vấn đề.** Chuỗi nhà cung cấp đang chạy chỉ hiển thị để đọc. Muốn đổi model, Base URL,

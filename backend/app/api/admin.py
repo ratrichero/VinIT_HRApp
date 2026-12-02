@@ -29,8 +29,9 @@ from app.services.ai_secrets import (
     AISecretConfigurationError,
     AISecretError,
     api_key_hint,
-    decrypt_api_key,
+    decrypt_api_keys,
     encrypt_api_key,
+    encrypt_api_keys,
     encryption_ready,
     normalize_api_key,
 )
@@ -75,12 +76,31 @@ class AIConfigUpdateRequest(BaseModel):
     model_name: str = Field(min_length=1, max_length=200)
     api_base: str = Field(min_length=1, max_length=500)
     api_key: str | None = Field(default=None, max_length=500, repr=False)
+    # Nhiều khóa của cùng một nhà cung cấp: mỗi dòng một khóa, khóa đầu dùng
+    # trước, các khóa sau xoay vòng khi khóa trước bị từ chối.
+    api_keys: list[str] | None = Field(default=None, max_length=10)
     temperature_default: float = Field(default=0.1, ge=0, le=1)
     input_price_per_million_usd: Decimal | None = Field(default=None, ge=0, le=1000000, max_digits=18, decimal_places=6, allow_inf_nan=False)
     output_price_per_million_usd: Decimal | None = Field(default=None, ge=0, le=1000000, max_digits=18, decimal_places=6, allow_inf_nan=False)
     reuse_config_id: UUID | None = None
     fallback_config_ids: list[UUID] = Field(default_factory=list, max_length=3)
     fallback_destinations_approved: bool = False
+
+    @field_validator("api_keys")
+    @classmethod
+    def _clean_api_keys(cls, values):
+        if values is None:
+            return None
+        cleaned = []
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                continue
+            if len(value.strip()) > 500:
+                raise ValueError("API key không hợp lệ")
+            cleaned.append(value)
+        if not cleaned:
+            return None
+        return cleaned
 
     @field_validator("fallback_config_ids")
     @classmethod
@@ -211,12 +231,14 @@ def _validate_choice(runtime: dict, *, require_provider_name: bool = False) -> d
 def _stored_key_config_id_for_endpoint(db, runtime: dict, reuse_config_id: str | None = None) -> str | None:
     """Reuse a selected version (or ACTIVE) only for its exact canonical URL."""
     active = db.execute(text("""
-        SELECT config_id, api_base, api_key_ciphertext
+        SELECT config_id, api_base, api_key_ciphertext, api_key_ciphertexts
         FROM app_private.ai_configuration_versions
         WHERE provider = 'compatible' AND ((CAST(:id AS uuid) IS NOT NULL AND config_id = CAST(:id AS uuid))
            OR (CAST(:id AS uuid) IS NULL AND status = 'ACTIVE')) LIMIT 1
     """), {"id": reuse_config_id}).mappings().first()
-    if not active or not active["api_key_ciphertext"] or not active["api_base"]:
+    if not active or not active["api_base"]:
+        return None
+    if not active["api_key_ciphertexts"] and not active["api_key_ciphertext"]:
         return None
     try:
         same_endpoint = canonical_endpoint(active["api_base"]) == runtime["api_base"]
@@ -260,7 +282,12 @@ async def list_ai_configs(current_user: dict = Depends(require_admin_role)):
             SELECT config_id, provider, provider_name, model_name, deployment_mode, api_base,
                    temperature_default, status, created_by, created_at, enabled_at, disabled_at,
                    input_price_per_million_usd, output_price_per_million_usd, fallback_config_ids,
-                   (api_key_ciphertext IS NOT NULL) AS api_key_configured, api_key_hint
+                   (
+                       (api_key_ciphertext IS NOT NULL)
+                       OR jsonb_array_length(api_key_ciphertexts) > 0
+                   ) AS api_key_configured,
+                   jsonb_array_length(api_key_ciphertexts) AS api_key_count,
+                   api_key_hint
             FROM app_private.ai_configuration_versions ORDER BY created_at DESC, config_id DESC LIMIT 100
         """)).mappings().all()
         return [dict(row) for row in rows]
@@ -422,6 +449,7 @@ async def llm_operations_dashboard(
 async def create_ai_config(request: AIConfigUpdateRequest, current_user: dict = Depends(require_admin_role)):
     submitted = request.model_dump()
     api_key = submitted.pop("api_key")
+    api_keys = submitted.pop("api_keys") or []
     reuse_config_id = submitted.pop("reuse_config_id")
     fallback_ids = [str(value) for value in submitted.pop("fallback_config_ids")]
     approved = submitted.pop("fallback_destinations_approved")
@@ -431,19 +459,26 @@ async def create_ai_config(request: AIConfigUpdateRequest, current_user: dict = 
         submitted,
         require_provider_name=submitted["provider"] == "compatible",
     )
-    if api_key is not None and runtime["provider"] != "compatible":
+    if api_key is not None and api_keys:
+        raise HTTPException(
+            status_code=400,
+            detail="Chỉ gửi api_keys (danh sách) hoặc api_key (một khóa), không gửi cả hai.",
+        )
+    if api_key is not None:
+        api_keys = [api_key]
+    if api_keys and runtime["provider"] != "compatible":
         raise HTTPException(
             status_code=400,
             detail="API key chỉ áp dụng cho nhà cung cấp OpenAI Compatible.",
         )
 
-    api_key_ciphertext = None
+    api_key_ciphertexts: list[str] = []
     stored_hint = None
-    if api_key is not None:
+    if api_keys:
         try:
-            normalized_key = normalize_api_key(api_key)
-            api_key_ciphertext = encrypt_api_key(normalized_key)
-            stored_hint = api_key_hint(normalized_key)
+            normalized_keys = [normalize_api_key(value) for value in api_keys]
+            api_key_ciphertexts = encrypt_api_keys(normalized_keys)
+            stored_hint = api_key_hint(normalized_keys[0])
         except AISecretConfigurationError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from None
         except AISecretError as exc:
@@ -453,26 +488,33 @@ async def create_ai_config(request: AIConfigUpdateRequest, current_user: dict = 
     try:
         _lock_active_admin(db, current_user["user_id"])
         _validate_llm_fallbacks(db, fallback_ids)
-        if runtime["provider"] == "compatible" and api_key is None:
+        if runtime["provider"] == "compatible" and not api_keys:
             reusable_id = _stored_key_config_id_for_endpoint(db, runtime, str(reuse_config_id) if reuse_config_id else None)
             if reuse_config_id and not reusable_id:
                 raise HTTPException(status_code=400, detail="Không thể dùng lại khóa cho Base URL này")
             if reusable_id:
                 active = db.execute(text("""
-                    SELECT api_key_ciphertext, api_key_hint FROM app_private.ai_configuration_versions
-                    WHERE config_id = :id
+                    SELECT api_key_ciphertext, api_key_ciphertexts, api_key_hint
+                    FROM app_private.ai_configuration_versions WHERE config_id = :id
                 """), {"id": reusable_id}).mappings().one()
-                api_key_ciphertext, stored_hint = active["api_key_ciphertext"], active["api_key_hint"]
+                api_key_ciphertexts = list(active["api_key_ciphertexts"] or [])
+                if not api_key_ciphertexts and active["api_key_ciphertext"]:
+                    api_key_ciphertexts = [active["api_key_ciphertext"]]
+                stored_hint = active["api_key_hint"]
         row = db.execute(text("""
             INSERT INTO app_private.ai_configuration_versions
                 (provider, provider_name, model_name, deployment_mode, api_base,
-                 temperature_default, input_price_per_million_usd, output_price_per_million_usd, api_key_ciphertext, api_key_hint, fallback_config_ids, created_by, status)
+                 temperature_default, input_price_per_million_usd, output_price_per_million_usd,
+                 api_key_ciphertext, api_key_ciphertexts, api_key_hint, fallback_config_ids, created_by, status)
             VALUES (:provider, :provider_name, :model_name, :provider, :api_base,
-                    :temperature_default, :input_price_per_million_usd, :output_price_per_million_usd, :api_key_ciphertext, :api_key_hint, CAST(:fallback_ids AS jsonb), :user_id, 'DRAFT')
+                    :temperature_default, :input_price_per_million_usd, :output_price_per_million_usd,
+                    NULL, CAST(:api_key_ciphertexts AS jsonb), :api_key_hint,
+                    CAST(:fallback_ids AS jsonb), :user_id, 'DRAFT')
             RETURNING config_id, provider, provider_name, model_name, api_base,
                       temperature_default, input_price_per_million_usd, output_price_per_million_usd, status, created_at, fallback_config_ids,
-                      (api_key_ciphertext IS NOT NULL) AS api_key_configured, api_key_hint
-        """), {**runtime, "api_key_ciphertext": api_key_ciphertext,
+                      (jsonb_array_length(api_key_ciphertexts) > 0) AS api_key_configured,
+                      jsonb_array_length(api_key_ciphertexts) AS api_key_count, api_key_hint
+        """), {**runtime, "api_key_ciphertexts": json.dumps(api_key_ciphertexts),
                "api_key_hint": stored_hint, "fallback_ids": json.dumps(fallback_ids),
                "user_id": current_user["user_id"]}).mappings().one()
         db.execute(text("""
@@ -493,6 +535,11 @@ async def test_ai_connection(request: AIConfigUpdateRequest, current_user: dict 
     """Test the entered provider values without creating a config version."""
     submitted = request.model_dump()
     api_key = submitted.pop("api_key")
+    api_keys = submitted.pop("api_keys") or []
+    if api_key is not None and api_keys:
+        raise HTTPException(status_code=400, detail="Chỉ gửi api_keys hoặc api_key, không gửi cả hai.")
+    if api_key is not None:
+        api_keys = [api_key]
     submitted.pop("fallback_config_ids")
     submitted.pop("fallback_destinations_approved")
     reuse_config_id = submitted.pop("reuse_config_id")
@@ -500,7 +547,7 @@ async def test_ai_connection(request: AIConfigUpdateRequest, current_user: dict 
         submitted,
         require_provider_name=submitted["provider"] == "compatible",
     )
-    if api_key is not None and runtime["provider"] != "compatible":
+    if api_keys and runtime["provider"] != "compatible":
         raise HTTPException(
             status_code=400,
             detail="API key chỉ áp dụng cho nhà cung cấp OpenAI Compatible.",
@@ -510,9 +557,10 @@ async def test_ai_connection(request: AIConfigUpdateRequest, current_user: dict 
     db = SessionLocal()
     try:
         _lock_active_admin(db, current_user["user_id"])
-        if api_key is not None:
+        if api_keys:
             try:
-                runtime["api_key"] = normalize_api_key(api_key)
+                runtime["api_keys"] = [normalize_api_key(value) for value in api_keys]
+                runtime["api_key"] = runtime["api_keys"][0]
                 runtime["api_key_configured"] = True
             except AISecretError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -551,7 +599,7 @@ async def enable_ai_config(config_id: UUID, current_user: dict = Depends(require
         db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('hra-ai-activation', 418630021))"))
         row = db.execute(text("""
             SELECT config_id, provider, provider_name, model_name, api_base,
-                   temperature_default, status, api_key_ciphertext, fallback_config_ids
+                   temperature_default, status, api_key_ciphertext, api_key_ciphertexts, fallback_config_ids
             FROM app_private.ai_configuration_versions WHERE config_id = :id FOR UPDATE
         """), {"id": str(config_id)}).mappings().first()
         if not row:
@@ -561,9 +609,12 @@ async def enable_ai_config(config_id: UUID, current_user: dict = Depends(require
             require_provider_name=row["provider"] == "compatible",
         )
         _validate_llm_fallbacks(db, row["fallback_config_ids"] or [], primary_id=str(config_id))
-        if row["api_key_ciphertext"]:
+        ciphertexts = list(row["api_key_ciphertexts"] or [])
+        if not ciphertexts and row["api_key_ciphertext"]:
+            ciphertexts = [row["api_key_ciphertext"]]
+        if ciphertexts:
             try:
-                decrypt_api_key(row["api_key_ciphertext"])
+                decrypt_api_keys(ciphertexts)
             except AISecretError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from None
         db.execute(text("""

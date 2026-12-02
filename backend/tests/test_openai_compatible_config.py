@@ -311,3 +311,123 @@ async def test_provider_connection_test_reports_auth_failure_without_raising(mon
     assert result["status_code"] == 401
     assert result["error_code"] == "AUTH_FAILED"
     assert "provider-key-1234567890" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_provider_connection_rotates_to_the_next_key_after_rejection(monkeypatch):
+    """Khóa đầu bị 401 thì thử khóa kế tiếp, không bỏ cuộc."""
+    from app.core.config import settings
+    from app.services.llm_client import LLMClient
+
+    seen: list[str] = []
+
+    class Reply:
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+        @property
+        def is_success(self):
+            return 200 <= self.status_code < 300
+
+        def json(self):
+            return {"model": "returned-model", "choices": [{"message": {"content": "OK"}}]}
+
+    class Transport:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, **kwargs):
+            authorization = kwargs["headers"].get("Authorization")
+            seen.append(authorization)
+            return Reply(200 if authorization == "Bearer second-key-1234567890" else 401)
+
+    monkeypatch.setattr("app.services.llm_client.httpx.AsyncClient", Transport)
+    monkeypatch.setattr(settings, "ALLOW_EXTERNAL_API", False)
+    monkeypatch.setattr(settings, "LLM_API_BASE", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr(settings, "LLM_API_KEY", None)
+
+    result = await LLMClient().test_provider_connection({
+        "source": "connection_test",
+        "provider": "compatible",
+        "provider_name": "Local Compatible",
+        "model_name": "custom-model",
+        "api_base": "http://127.0.0.1:11435/v1",
+        "temperature_default": 0.1,
+        "api_key_configured": True,
+        "api_key": "first-key-1234567890",
+        "api_keys": ["first-key-1234567890", "second-key-1234567890"],
+    })
+
+    assert result["ok"] is True
+    assert seen == ["Bearer first-key-1234567890", "Bearer second-key-1234567890"]
+    assert "first-key-1234567890" not in str(result)
+    assert "second-key-1234567890" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_llm_call_rotates_to_the_next_key_after_auth_failure(monkeypatch):
+    """Lượt gọi thật cũng xoay vòng khóa, không chỉ nút Test kết nối."""
+    from app.core.config import settings
+    from app.services.llm_client import LLMClient
+
+    seen: list[str] = []
+
+    class Reply:
+        status_code = 200
+
+        @property
+        def is_success(self):
+            return 200 <= self.status_code < 300
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"model": "returned-model", "choices": [{"message": {"content": "{\"ok\": true}"}}]}
+
+    class Transport:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, **kwargs):
+            authorization = kwargs["headers"].get("Authorization")
+            seen.append(authorization)
+            if authorization == "Bearer first-key-1234567890":
+                reply = Reply()
+                reply.status_code = 401
+                return reply
+            return Reply()
+
+    monkeypatch.setattr("app.services.llm_client.httpx.AsyncClient", Transport)
+    monkeypatch.setattr("app.services.llm_client.record_attempt", lambda *a, **k: None)
+    monkeypatch.setattr(settings, "ALLOW_EXTERNAL_API", False)
+    monkeypatch.setattr(settings, "LLM_API_BASE", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr(settings, "LLM_API_KEY", None)
+    runtime = {
+        "source": "database",
+        "config_id": None,
+        "provider": "compatible",
+        "provider_name": "Local Compatible",
+        "model_name": "custom-model",
+        "api_base": "http://127.0.0.1:11435/v1",
+        "temperature_default": 0.1,
+        "api_key_configured": True,
+        "api_key": "first-key-1234567890",
+        "api_keys": ["first-key-1234567890", "second-key-1234567890"],
+    }
+    monkeypatch.setattr("app.services.llm_client.get_active_runtime", lambda db: runtime)
+
+    assert await LLMClient()._call_llm("system", "synthetic") == {"ok": True}
+    assert seen == ["Bearer first-key-1234567890", "Bearer second-key-1234567890"]

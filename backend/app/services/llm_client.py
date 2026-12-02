@@ -346,6 +346,25 @@ class LLMClient:
             raise LLMError("External AI endpoints require HTTPS", code="POLICY_BLOCKED")
         raise LLMError("External AI endpoints are disabled by configuration", code="POLICY_BLOCKED")
 
+    _KEY_ROTATION_STATUSES = (401, 403, 429)
+
+    @classmethod
+    def _resolve_api_keys(cls, runtime: dict[str, Any]) -> list[str | None]:
+        """Các khóa của route theo thứ tự dùng; khóa đầu tiên là mặc định.
+
+        Danh sách lưu sẵn trong runtime khi Admin nhập nhiều dòng. Không có
+        danh sách thì giữ đường cũ: khóa của cấu hình, rồi khóa triển khai.
+        """
+        keys: list[str] = []
+        for candidate in (runtime.get("api_key"), *(runtime.get("api_keys") or [])):
+            key = (candidate or "").strip() if isinstance(candidate, str) else ""
+            if key and key not in keys:
+                keys.append(key)
+        if keys:
+            return keys
+        deployment_key = cls._resolve_api_key(runtime)
+        return [deployment_key] if deployment_key else [None]
+
     @staticmethod
     def _resolve_api_key(runtime: dict[str, Any]) -> str | None:
         """Use the config's own key; only fall back to the deployment key for
@@ -390,10 +409,7 @@ class LLMClient:
 
         base_url = runtime["api_base"]
         self._check_endpoint_policy(base_url)
-        headers = {"Content-Type": "application/json"}
-        api_key = self._resolve_api_key(runtime)
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
+        api_keys = self._resolve_api_keys(runtime)
         payload = {
             "model": runtime["model_name"],
             "messages": [
@@ -405,11 +421,21 @@ class LLMClient:
         started = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
-                response = await client.post(
-                    f"{base_url.rstrip('/')}/chat/completions",
-                    json=payload,
-                    headers=headers,
-                )
+                for key_index, api_key in enumerate(api_keys):
+                    headers = {"Content-Type": "application/json"}
+                    if api_key:
+                        headers["Authorization"] = f"Bearer {api_key}"
+                    response = await client.post(
+                        f"{base_url.rstrip('/')}/chat/completions",
+                        json=payload,
+                        headers=headers,
+                    )
+                    if (response.status_code in self._KEY_ROTATION_STATUSES
+                            and key_index + 1 < len(api_keys)):
+                        logger.warning("Rotating provider API key after a rejected test",
+                                       status_code=response.status_code, key_index=key_index)
+                        continue
+                    break
         except httpx.TimeoutException:
             return {"ok": False, "status_code": None,
                     "latency_ms": int((time.perf_counter() - started) * 1000),
@@ -661,12 +687,7 @@ class LLMClient:
         if settings.LLM_SEED is not None:
             payload["seed"] = settings.LLM_SEED
 
-        headers = {
-            "Content-Type": "application/json"
-        }
-        api_key = self._resolve_api_key(runtime)
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
+        api_keys = self._resolve_api_keys(runtime)
 
         generation_metadata = {
             **(observability_metadata or {}),
@@ -703,13 +724,23 @@ class LLMClient:
                 async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
                     attempted = True
                     started_at = time.monotonic()
-                    response = await client.post(
-                        f"{base_url.rstrip('/')}/chat/completions",
-                        json=payload,
-                        headers=headers
-                    )
+                    for key_index, api_key in enumerate(api_keys):
+                        key_headers = {"Content-Type": "application/json"}
+                        if api_key:
+                            key_headers["Authorization"] = f"Bearer {api_key}"
+                        response = await client.post(
+                            f"{base_url.rstrip('/')}/chat/completions",
+                            json=payload,
+                            headers=key_headers
+                        )
+                        http_status = getattr(response, "status_code", None)
+                        if (http_status in self._KEY_ROTATION_STATUSES
+                                and key_index + 1 < len(api_keys)):
+                            logger.warning("Rotating provider API key after rejection",
+                                           status_code=http_status, key_index=key_index)
+                            continue
+                        break
                     duration_ms = min(86400000, max(0, round((time.monotonic() - started_at) * 1000)))
-                    http_status = getattr(response, "status_code", None)
                     response.raise_for_status()
                     http_success = True
                     data = response.json()

@@ -18,6 +18,7 @@ export type LlmRoute = {
   api_base?: string | null;
   temperature_default: number;
   api_key_configured?: boolean;
+  api_key_count?: number | null;
   api_key_hint?: string | null;
   input_price_per_million_usd?: string | number | null;
   output_price_per_million_usd?: string | number | null;
@@ -48,7 +49,7 @@ export default function LlmRouteCard({
   const { t } = useI18n();
   const [model, setModel] = useState(route.model_name);
   const [baseUrl, setBaseUrl] = useState(route.api_base || '');
-  const [apiKey, setApiKey] = useState('');
+  const [apiKeys, setApiKeys] = useState('');
   const [temperature, setTemperature] = useState(String(route.temperature_default));
   const [inputPrice, setInputPrice] = useState(route.input_price_per_million_usd == null ? '' : String(route.input_price_per_million_usd));
   const [outputPrice, setOutputPrice] = useState(route.output_price_per_million_usd == null ? '' : String(route.output_price_per_million_usd));
@@ -71,7 +72,8 @@ export default function LlmRouteCard({
     if (!validPrice(inputPrice) || !validPrice(outputPrice)) {
       throw new Error(t('Giá phải từ 0 đến 1.000.000, tối đa 6 chữ số thập phân.'));
     }
-    if (isCompatible && !apiKey && !keyReusable) {
+    const enteredKeys = apiKeys.split('\n').map(value => value.trim()).filter(Boolean);
+    if (isCompatible && !enteredKeys.length && !keyReusable) {
       throw new Error(t('Vui lòng nhập API Key cho nhà cung cấp này.'));
     }
     return {
@@ -86,7 +88,7 @@ export default function LlmRouteCard({
       // thì không lồng thêm chuỗi con.
       fallback_config_ids: primary ? chainFallbackIds : [],
       fallback_destinations_approved: primary && chainFallbackIds.length > 0,
-      ...(apiKey ? { api_key: apiKey } : keyReusable ? { reuse_config_id: route.config_id } : {}),
+      ...(enteredKeys.length ? { api_keys: enteredKeys } : keyReusable ? { reuse_config_id: route.config_id } : {}),
     };
   };
 
@@ -106,10 +108,10 @@ export default function LlmRouteCard({
     const newId = created.data.config_id as string;
     if (primary) {
       await adminApi.enableAiConfig(newId);
-      setApiKey('');
+      setApiKeys('');
       await onChanged();
     } else {
-      setApiKey('');
+      setApiKeys('');
       await onReplace(route.config_id, newId);
     }
     setOk(t('Đã lưu thẻ này thành phiên bản mới.'));
@@ -120,7 +122,7 @@ export default function LlmRouteCard({
     const response = await adminApi.testAiConnection({
       provider: body.provider, provider_name: body.provider_name, model_name: body.model_name,
       api_base: body.api_base, temperature_default: body.temperature_default,
-      ...(apiKey ? { api_key: apiKey } : keyReusable ? { reuse_config_id: route.config_id } : {}),
+      ...(apiKeys.trim() ? { api_keys: apiKeys.split('\n').map(value => value.trim()).filter(Boolean) } : keyReusable ? { reuse_config_id: route.config_id } : {}),
     });
     const data = response.data;
     setTestResult(`${data.message}${data.latency_ms != null ? ` · ${data.latency_ms} ms` : ''}`);
@@ -155,10 +157,13 @@ export default function LlmRouteCard({
         <TextField fullWidth size="small" label="Model" value={model} onChange={e => setModel(e.target.value)} disabled={disabled} />
         <TextField fullWidth size="small" label="Base URL" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} disabled={disabled} />
         {isCompatible && (
-          <TextField fullWidth size="small" type="password" label="API Key" value={apiKey}
-            onChange={e => setApiKey(e.target.value)} autoComplete="new-password" disabled={disabled}
-            placeholder={keyReusable ? t('Để trống để giữ khóa đã lưu') : t('Nhập API key')}
-            helperText={route.api_key_configured ? `${t('Đã lưu API key')} ${route.api_key_hint || ''}` : t('Chưa lưu API key')} />
+          <TextField fullWidth multiline minRows={1} maxRows={6} size="small"
+            type="password" label="API Key" value={apiKeys}
+            onChange={e => setApiKeys(e.target.value)} autoComplete="new-password" disabled={disabled}
+            placeholder={keyReusable ? t('Để trống để giữ khóa đã lưu') : t('Mỗi dòng một API key')}
+            helperText={route.api_key_configured
+              ? `${t('Đã lưu')} ${route.api_key_count || 1} ${t('khóa')} ${route.api_key_hint || ''}`
+              : t('Chưa lưu API key')} />
         )}
 
         <Button size="small" variant="text" startIcon={<ExpandMoreIcon sx={{ transform: advanced ? 'rotate(180deg)' : 'none' }} />}

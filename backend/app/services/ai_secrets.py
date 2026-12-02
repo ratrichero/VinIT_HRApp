@@ -58,6 +58,22 @@ def encrypt_api_key(value: str) -> str:
     return _fernet().encrypt(normalized.encode("ascii")).decode("ascii")
 
 
+def encrypt_api_keys(values: list[str]) -> list[str]:
+    """Mã hoá từng khóa trong danh sách, giữ đúng thứ tự xoay vòng."""
+    if not values:
+        raise AISecretError("Cần ít nhất một API key.")
+    if len(values) > 10:
+        raise AISecretError("Mỗi nhà cung cấp chỉ lưu tối đa 10 API key.")
+    return [encrypt_api_key(value) for value in values]
+
+
+def decrypt_api_keys(ciphertexts: list[str]) -> list[str]:
+    """Giải mã danh sách ciphertext; khóa đầu là khóa dùng trước."""
+    if not isinstance(ciphertexts, list):
+        raise AISecretError("Danh sách API key đã lưu không hợp lệ.")
+    return [decrypt_api_key(value) for value in ciphertexts]
+
+
 def decrypt_api_key(ciphertext: str) -> str:
     fernet = _fernet()
     try:
