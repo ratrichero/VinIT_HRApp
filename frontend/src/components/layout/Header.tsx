@@ -45,7 +45,9 @@ export default function Header({ onOpenMenu, profile, workCount, sidebarCollapse
       <Toolbar sx={{ minHeight: `${APPBAR_HEIGHT}px !important`, gap: 1.5 }}>
         <IconButton color="inherit" onClick={onOpenMenu} aria-label={t("Mở menu điều hướng")} edge="start" sx={{ display: { xs: 'inline-flex', md: 'none' } }}><MenuIcon /></IconButton>
         <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-          <Typography variant="body2" sx={{ color: '#fff', fontWeight: 700 }}>HR Resource Workspace</Typography>
+          {/* noWrap: ở 390 px, tiêu đề dài bị vẽ đè lên các nút bên phải; cắt
+              bằng ellipsis để thấy nó ngắn đi thay vì mất chữ. */}
+          <Typography variant="body2" noWrap sx={{ color: '#fff', fontWeight: 700 }}>HR Resource Workspace</Typography>
         </Box>
         {typeof workCount === 'number' && workCount > 0 && (
           <Tooltip title={t('{0} việc cần làm', workCount)}>

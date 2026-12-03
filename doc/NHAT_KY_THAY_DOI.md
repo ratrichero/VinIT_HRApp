@@ -9,6 +9,41 @@ nhánh đang làm, (3) push lên nhánh đó. Nhánh chung duy nhất của dự
 `freebuff/1434fda45407dc1a68600843` (nhánh `feature/ux-finish-application` đã được
 bỏ; nội dung của nó nằm trọn trong nhánh chung).
 
+## 2026-12-03 — Rà bố cục trang quản trị ở 1440 và 390 px (API giả lập)
+
+**Cách kiểm.** Chạy `next dev`, mở `/admin` trong trình duyệt cloud ở cỡ 1 440 và 390 px, chặn toàn bộ `/v1/**` bằng phản hồi giả (2 route, 3 + 2 khóa, 10 sự kiện
+audit) để thấy hàng khóa dài nhất có thể. Số đo lấy bằng `getBoundingClientRect`,
+không đoán từ ảnh.
+
+**Đã sửa.**
+- Hàng khóa: nhóm điều khiển (Bật khóa / Lên / Xuống / Xóa) bị co theo hàng nên
+  "Xóa" rớt xuống một mình. Thêm `flexShrink: 0` và bỏ `flexWrap` bên trong nhóm:
+  cả nhóm xuống dòng cùng nhau, không còn nút mổ côi.
+- Hàng hai nút lưu: thẻ chính rộng 355 px, ba nút cần 389 px nên "Lưu & kích hoạt"
+  đứng riêng một hàng — trong khi thẻ dự phòng ("Lưu thẻ" ngắn hơn) vẫn vừa một
+  hàng. Gom hai nút lưu vào một nhóm `flexShrink: 0` + `ml: auto`: ở cả hai thẻ
+  và cả hai bề rộng, hàng nút còn 2 dòng như nhau (Test kết nối ở trái, hai nút
+  lưu sang phải ở dòng dưới), cao 94 px.
+- Bảng lịch sử AI ở 390 px: 6 cột cần 664 px trong khung 301 px nên ba cột cuối
+  nằm ngoài tầm nhìn, cột "Chi tiết" bị bóp còn ~55 px và mỗi dòng cao 513 px.
+  Dùng `tableLayout: fixed`, ẩn ba cột phụ ở `xs` (người thực hiện/đối tượng/chi tiết
+  gộp vào dòng phụ dưới tên thao tác), cắt chi tiết còn 2 dòng, tách ngày và giờ
+  thành hai dòng (chuỗi đầy đủ rộng ~120 px, tràn sang cột bên cạnh). Sau khi sửa:
+  bảng 301 px = khung, không cuộn ngang, dòng cao 65–81 px; ở 1 440 px bảng 1 059 px
+  đủ 6 cột, dòng cao 53 px.
+- `Header`: tiêu đề dài bị vẽ đè lên cụm nút bên phải ở 390 px; thêm `noWrap` để
+  cắt bằng ellipsis.
+
+**Đã chạy.** `type-check` sạch, `eslint` sạch trên 3 file, `test:unit` **304/304**
+(1 test mới canh `tableLayout: fixed`, cột ẩn ở `xs` và `flexShrink: 0` của nhóm nút),
+`test:i18n` **6/6** (không thêm chuỗi mới). Kiểm ngược hai lần: bỏ `tableLayout: fixed`
+và bỏ `flexShrink: 0` — mỗi lần đỏ đúng test.
+
+**Chưa kiểm.** Chưa thử ở 768 px (tablet) và ở zoom 200%; chưa bấm thử nút thật —
+API là giả lập nên không có thao tác ghi nào xảy ra. Ảnh chụp nằm ở `preview-shots/`
+(untracked, không commit). Trình duyệt cloud chỉ xem được qua hostname preview có
+đăng nhập. Chưa chạy lại bộ test backend vì lần này không sửa backend.
+
 ## 2026-12-03 — Lịch sử thay đổi AI đọc từ `audit_events`
 
 **Vấn đề.** Hệ thống ghi mọi thay đổi cấu hình AI vào `app_private.audit_events` (có

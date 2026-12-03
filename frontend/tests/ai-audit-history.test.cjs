@@ -39,6 +39,23 @@ test('endpoint audit nằm trong api và tab LLM chính dùng thẻ này', () =>
   assert.ok(page.includes('<AiAuditHistory'), 'tab LLM chính chưa render thẻ lịch sử');
 });
 
+test('bảng lịch sử không tràn ngang ở màn hẹp', () => {
+  const source = read('src', 'app', 'admin', 'AiAuditHistory.tsx');
+
+  // Đo ở 390 px: 6 cột cần 664 px nên ba cột cuối nằm ngoài tầm nhìn và cột
+  // "Chi tiết" bị bóp còn ~55 px, mỗi dòng cao 513 px. "fixed" + ẩn cột giữ
+  // bảng vừa 301 px, và dòng cao 65–81 px.
+  assert.ok(source.includes("tableLayout: 'fixed'"), 'bảng phải dùng tableLayout fixed');
+  assert.ok(source.includes("display: { xs: 'none', md: 'table-cell' }"), 'phải ẩn cột phụ ở màn hẹp');
+  assert.ok(source.includes('WebkitLineClamp'), 'cột chi tiết phải cắt bớt dòng');
+  // Nút xóa từng rớt xuống một mình khi nhóm điều khiển bị co (đo được 230 px
+  // còn ~90 px). Nhóm phải không co và không tự xuống dòng bên trong.
+  const card = read('src', 'app', 'admin', 'LlmRouteCard.tsx');
+  assert.ok(card.includes("gap: 0.5, flexShrink: 0 }"), 'nhóm nút khóa phải không co lại');
+  assert.ok(!/ml: 'auto', display: 'flex', alignItems: 'center', gap: 0\.5, flexWrap: 'wrap'/.test(card),
+    'nhóm nút không được tự xuống dòng bên trong');
+});
+
 test('backend chỉ trả thay đổi AI và metadata trong danh sách trắng', () => {
   const source = read('..', 'backend', 'app', 'api', 'admin.py');
 

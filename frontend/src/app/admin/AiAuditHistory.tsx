@@ -163,29 +163,60 @@ export default function AiAuditHistory() {
         )}
 
         {events && events.length > 0 && (
+          // `tableLayout: fixed` + ẩn ba cột ở màn hẹp: bảng 6 cột không vừa
+          // 340 px, và trước đây nó tràn ngang nên ba cột cuối nằm ngoài tầm
+          // nhìn, còn cột "Chi tiết" bị bóp còn 55 px nên mỗi dòng cao 500 px.
           <Box sx={{ overflowX: 'auto' }}>
-            <Table size="small" aria-label={t("Lịch sử thay đổi AI")}>
+            <Table size="small" sx={{ tableLayout: 'fixed' }} aria-label={t("Lịch sử thay đổi AI")}>
               <TableHead>
                 <TableRow>
-                  <TableCell>{t("Thời điểm")}</TableCell>
-                  <TableCell>{t("Người thực hiện")}</TableCell>
+                  <TableCell sx={{ width: { xs: 96, md: 150 } }}>{t("Thời điểm")}</TableCell>
+                  <TableCell sx={{ width: 120, display: { xs: 'none', md: 'table-cell' } }}>{t("Người thực hiện")}</TableCell>
                   <TableCell>{t("Thao tác")}</TableCell>
-                  <TableCell>{t("Đối tượng")}</TableCell>
-                  <TableCell>{t("Chi tiết")}</TableCell>
-                  <TableCell>{t("Kết quả")}</TableCell>
+                  <TableCell sx={{ width: 110, display: { xs: 'none', md: 'table-cell' } }}>{t("Đối tượng")}</TableCell>
+                  <TableCell sx={{ width: 240, display: { xs: 'none', md: 'table-cell' } }}>{t("Chi tiết")}</TableCell>
+                  <TableCell sx={{ width: 90, display: { xs: 'none', md: 'table-cell' } }}>{t("Kết quả")}</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
-                {events.map(event => (
-                  <TableRow key={event.event_id}>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{new Date(event.created_at).toLocaleString(dateLocale)}</TableCell>
-                    <TableCell>{event.actor_name || event.actor_user_id || '—'}</TableCell>
-                    <TableCell>{t(ACTION_LABELS[event.action_type] || event.action_type)}</TableCell>
-                    <TableCell>{t(OBJECT_LABELS[event.object_type] || event.object_type)}</TableCell>
-                    <TableCell sx={{ wordBreak: 'break-word' }}>{detailText(event.details) || '—'}</TableCell>
-                    <TableCell>{event.outcome || '—'}</TableCell>
-                  </TableRow>
-                ))}
+                {events.map(event => {
+                  const actor = event.actor_name || event.actor_user_id || '—';
+                  const action = t(ACTION_LABELS[event.action_type] || event.action_type);
+                  const object = t(OBJECT_LABELS[event.object_type] || event.object_type);
+                  const details = detailText(event.details);
+                  return (
+                    <TableRow key={event.event_id} sx={{ verticalAlign: 'top' }}>
+                      {/* Ngày và giờ tách hai dòng: chuỗi đầy đủ rộng ~120 px và
+                          tràn sang cột bên cạnh ở màn hẹp (đè lên tên thao tác). */}
+                      <TableCell sx={{ verticalAlign: 'top' }}>
+                        <Typography variant="caption" component="div" sx={{ whiteSpace: 'nowrap' }}>
+                          {new Date(event.created_at).toLocaleDateString(dateLocale)}
+                        </Typography>
+                        <Typography variant="caption" component="div" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
+                          {new Date(event.created_at).toLocaleTimeString(dateLocale)}
+                        </Typography>
+                      </TableCell>
+                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' }, wordBreak: 'break-word' }}>{actor}</TableCell>
+                      <TableCell sx={{ wordBreak: 'break-word' }}>
+                        {action}
+                        {/* Màn hẹp: gộp người/đối tượng/chi tiết/kết quả vào một dòng
+                            phụ để không phải cuộn ngang thì mới thấy "ai làm gì". */}
+                        <Typography variant="caption" color="text.secondary" component="div" title={`${actor} · ${object}${details ? ` · ${details}` : ''}`}
+                          sx={{ display: { xs: '-webkit-box', md: 'none' }, WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' }}>
+                          {actor} · {object}{details ? ` · ${details}` : ''}{event.outcome ? ` · ${event.outcome}` : ''}
+                        </Typography>
+                      </TableCell>
+                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' }, wordBreak: 'break-word' }}>{object}</TableCell>
+                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
+                        <Typography variant="caption" component="div" title={details || undefined}
+                          sx={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'break-word' }}>
+                          {details || '—'}
+                        </Typography>
+                      </TableCell>
+                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>{event.outcome || '—'}</TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </Box>

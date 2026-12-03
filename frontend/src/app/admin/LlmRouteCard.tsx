@@ -226,7 +226,10 @@ export default function LlmRouteCard({
                       {t('Đã lưu')} {route.api_key_slots?.[row.reuseIndex]?.hint || route.api_key_hint || ''}
                     </Typography>
                   )}
-                  <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}>
+                  {/* Nhóm điều khiển phải không co lại: thẻ này rộng ~355 px nên
+                      chip + nhãn + nút không vừa một hàng; co lại thì "Xóa" rớt
+                      xuống một mình, còn không co thì cả nhóm xuống dòng cùng nhau. */}
+                  <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>
                     <FormControlLabel sx={{ m: 0 }} control={<Switch size="small" checked={row.enabled} onChange={e => updateKeyRow(row.key, { enabled: e.target.checked })} disabled={disabled} />} label={<Typography variant="caption">{t('Bật khóa')}</Typography>} />
                     <Button size="small" disabled={disabled || index === 0} onClick={() => moveKeyRow(index, -1)} aria-label={`${t('Đưa lên')} ${index + 1}`}>{t('Lên')}</Button>
                     <Button size="small" disabled={disabled || index === keyRows.length - 1} onClick={() => moveKeyRow(index, 1)} aria-label={`${t('Đưa xuống')} ${index + 1}`}>{t('Xuống')}</Button>
@@ -282,8 +285,13 @@ export default function LlmRouteCard({
                 {t('Test kết nối')}
               </Button>
             )}
-            <Button size="small" variant="outlined" onClick={() => saveCard(false)} disabled={disabled}>{t('Lưu bản nháp')}</Button>
-            <Button size="small" variant="contained" onClick={() => saveCard(true)} disabled={disabled}>{primary ? t('Lưu & kích hoạt') : t('Lưu thẻ')}</Button>
+            {/* Ba nút không vừa một hàng ở thẻ ~355 px (một nửa cột 8/12): gom
+                hai nút lưu làm một nhóm và cho phép nhóm xuống dòng cùng nhau,
+                thay vì để "Lưu & kích hoạt" đứng riêng một hàng. */}
+            <Box sx={{ display: 'flex', gap: 0.5, flexShrink: 0, ml: 'auto' }}>
+              <Button size="small" variant="outlined" onClick={() => saveCard(false)} disabled={disabled}>{t('Lưu bản nháp')}</Button>
+              <Button size="small" variant="contained" onClick={() => saveCard(true)} disabled={disabled}>{primary ? t('Lưu & kích hoạt') : t('Lưu thẻ')}</Button>
+            </Box>
           </Box>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, justifyContent: 'flex-end', height: 30 }}>
             {!primary && (
