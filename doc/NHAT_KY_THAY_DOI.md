@@ -9,6 +9,36 @@ nhánh đang làm, (3) push lên nhánh đó. Nhánh chung duy nhất của dự
 `freebuff/1434fda45407dc1a68600843` (nhánh `feature/ux-finish-application` đã được
 bỏ; nội dung của nó nằm trọn trong nhánh chung).
 
+## 2026-12-03 — Tạm nghỉ khóa lỗi, tách lưu nháp, lỗi API đọc được
+
+**Vấn đề.** (a) Khóa vừa bị 401/403/429 bị thử lại ngay ở tác vụ kế tiếp. (b) "Lưu thẻ"
+của thẻ chính luôn kích hoạt ngay, nên một lỗi gõ trong ghi chú khóa cũng đổi chuỗi đang
+chạy. (c) Lỗi 422 của FastAPI là mảng object; đưa vào Alert làm React ném "Objects are not
+valid as a React child" và mất luôn thông báo thật.
+
+**Thay đổi.**
+- Xoay vòng: khóa bị từ chối được tạm nghỉ 60 giây trong tiến trình (`_KEY_COOLDOWNS`,
+  hash SHA-256, không giữ plaintext); `_resolve_api_keys` bỏ khóa đang nghỉ nhưng nếu tất
+  cả đang nghỉ thì vẫn thử đủ danh sách. Chỉ là bộ nhớ từng tiến trình — worker khác vẫn
+  có thể thử lại, và cooldown mất khi restart.
+- Thẻ chính có hai nút: "Lưu bản nháp" (tạo phiên bản, chuỗi đang chạy không đổi, không
+  hỏi xác nhận) và "Lưu & kích hoạt" (hỏi xác nhận như cũ). Thẻ dự phòng vẫn "Lưu thẻ".
+- `apiError.errorDetail` đọc `detail` dạng chuỗi hoặc ghép mảng 422 thành "trường: thông
+  điệp"; thẻ nhà cung cấp dùng nó thay vì đưa mảng vào JSX.
+
+**Đã chạy.** Backend `pytest backend/tests -q` trên DB trắng — **1204 passed, 0 skipped**;
+`ruff` sạch. Frontend type-check/eslint sạch, `test:i18n` **6/6**, `test:unit` **296/296**
+(7 test mới: 2 cooldown + 4 `api-error` + 3 `llm-card-save-split`). Kiểm ngược bốn lần,
+mỗi lần đỏ đúng test: bỏ đánh dấu cooldown khi gặp 401; bỏ lọc khóa đang nghỉ; bỏ ghép
+mảng 422; bỏ `activateNow` khỏi cờ kích hoạt.
+
+**Chưa làm trong danh sách đề xuất.** (1) chốt migration `00047` trên CI/Supabase — việc
+của người điều phối; local đã dựng DB trắng có migration này. (5) ngân sách/cảnh báo chi
+phí — bảng `app_settings` chỉ lưu số nguyên ngày và UI ghi cứng đơn vị "ngày", cần quyết
+định đơn vị USD và migration mới. (7) thẻ hoá LLM phụ — cần chốt thiết kế (BGE/LTR đã có
+thẻ riêng). (8) UI audit thay đổi AI — cần endpoint đọc `audit_events` mới (hiện chỉ ghi).
+(10) rà 390 px/bàn phím — chưa mở trình duyệt nên chưa kiểm.
+
 ## 2026-12-03 — Quản lý từng API key trên thẻ nhà cung cấp
 
 **Vấn đề.** Ô API Key là một vùng nhiều dòng: muốn bỏ một khóa, đổi thứ tự hay tạm tắt

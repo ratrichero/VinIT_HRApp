@@ -431,6 +431,10 @@ async def test_llm_call_rotates_to_the_next_key_after_auth_failure(monkeypatch):
 
     assert await LLMClient()._call_llm("system", "synthetic") == {"ok": True}
     assert seen == ["Bearer first-key-1234567890", "Bearer second-key-1234567890"]
+    from app.services import llm_client as module
+
+    assert module.LLMClient._key_fingerprint("first-key-1234567890") in module._KEY_COOLDOWNS, \
+        "khóa bị 401 phải được tạm nghỉ cho tác vụ kế tiếp"
 
 
 def test_key_slots_keep_order_labels_and_skip_disabled_keys(monkeypatch):
@@ -501,3 +505,37 @@ def test_public_runtime_exposes_slot_metadata_without_secrets():
     assert public["api_key_count"] == 2 and public["api_key_enabled_count"] == 1
     assert public["api_key_slots"][1]["enabled"] is False
     assert "plaintext-should-not-appear" not in str(public)
+
+
+@pytest.fixture(autouse=True)
+def _reset_provider_key_cooldowns():
+    from app.services import llm_client as module
+
+    module._KEY_COOLDOWNS.clear()
+    yield
+    module._KEY_COOLDOWNS.clear()
+
+
+def test_rejected_key_rests_then_returns_after_cooldown():
+    from app.services import llm_client as module
+
+    keys = ["first-key-1234567890", "second-key-1234567890"]
+    fingerprint = module.LLMClient._key_fingerprint(keys[0])
+    runtime = {"source": "database", "api_key": keys[0], "api_keys": keys}
+    module._KEY_COOLDOWNS[fingerprint] = module.time.monotonic() + 60
+    assert module.LLMClient._resolve_api_keys(runtime) == [keys[1]], \
+        "khóa vừa bị từ chối không được thử lại ngay"
+    module._KEY_COOLDOWNS[fingerprint] = module.time.monotonic() - 1
+    assert module.LLMClient._resolve_api_keys(runtime) == keys, \
+        "hết thời gian nghỉ thì khóa được thử lại"
+
+
+def test_cooldown_never_hides_every_key():
+    from app.services import llm_client as module
+
+    keys = ["first-key-1234567890", "second-key-1234567890"]
+    for key in keys:
+        module._KEY_COOLDOWNS[module.LLMClient._key_fingerprint(key)] = module.time.monotonic() + 60
+    runtime = {"source": "database", "api_keys": keys}
+    assert module.LLMClient._resolve_api_keys(runtime) == keys, \
+        "tất cả khóa đang nghỉ thì vẫn phải thử đủ danh sách, không bỏ trắng"

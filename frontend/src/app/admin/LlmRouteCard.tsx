@@ -9,6 +9,7 @@ import {
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { useI18n } from '@/i18n/I18nProvider';
 import { adminApi } from '@/lib/api';
+import { errorDetail } from '@/lib/apiError';
 import { MAX_API_KEY_ROWS, buildKeySlotPayload, hasReusedKeyRow, keyRowsProblem, type KeyRow } from '@/lib/apiKeySlots';
 
 export type LlmRoute = {
@@ -122,22 +123,31 @@ export default function LlmRouteCard({
     try {
       await action();
     } catch (err: any) {
-      setError(err?.response?.data?.detail || err?.message || t('Không thể lưu nhà cung cấp này.'));
+      setError(errorDetail(err, err?.message || t('Không thể lưu nhà cung cấp này.')));
     } finally { setBusy(false); }
   };
 
-  const saveCard = () => run(async () => {
+  // "Lưu bản nháp" tạo phiên bản mới mà không đổi chuỗi đang chạy — lỗi chính tả
+  // trong khóa/ghi chú không làm hỏng tác vụ ngay. "Lưu & kích hoạt" mới đổi chuỗi.
+  const saveCard = (activateNow: boolean) => run(async () => {
     const body = payload();
-    if (primary && !window.confirm(t('Lưu thẻ này sẽ tạo phiên bản mới và kích hoạt nó cho các tác vụ tiếp theo. Tiếp tục?'))) return;
+    const activating = primary && activateNow;
+    if (activating && !window.confirm(t('Lưu thẻ này sẽ tạo phiên bản mới và kích hoạt nó cho các tác vụ tiếp theo. Tiếp tục?'))) return;
     const created = await adminApi.createAiConfig(body);
     const newId = created.data.config_id as string;
-    if (primary) {
+    if (!primary) {
+      await onReplace(route.config_id, newId);
+      setOk(t('Đã lưu thẻ này thành phiên bản mới.'));
+      return;
+    }
+    if (activating) {
       await adminApi.enableAiConfig(newId);
       await onChanged();
+      setOk(t('Đã lưu và kích hoạt thẻ này thành phiên bản mới.'));
     } else {
-      await onReplace(route.config_id, newId);
+      await onChanged();
+      setOk(t('Đã lưu bản nháp; chuỗi đang chạy không đổi cho tới khi kích hoạt.'));
     }
-    setOk(t('Đã lưu thẻ này thành phiên bản mới.'));
   });
 
   const testConnection = () => run(async () => {
@@ -272,7 +282,8 @@ export default function LlmRouteCard({
                 {t('Test kết nối')}
               </Button>
             )}
-            <Button size="small" variant="contained" onClick={saveCard} disabled={disabled}>{t('Lưu thẻ')}</Button>
+            <Button size="small" variant="outlined" onClick={() => saveCard(false)} disabled={disabled}>{t('Lưu bản nháp')}</Button>
+            <Button size="small" variant="contained" onClick={() => saveCard(true)} disabled={disabled}>{primary ? t('Lưu & kích hoạt') : t('Lưu thẻ')}</Button>
           </Box>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, justifyContent: 'flex-end', height: 30 }}>
             {!primary && (
