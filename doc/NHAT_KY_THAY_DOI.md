@@ -9,6 +9,27 @@ nhánh đang làm, (3) push lên nhánh đó. Nhánh chung duy nhất của dự
 `freebuff/1434fda45407dc1a68600843` (nhánh `feature/ux-finish-application` đã được
 bỏ; nội dung của nó nằm trọn trong nhánh chung).
 
+## 2026-12-03 — Dải tab /admin hiện nút cuộn, rà bố cục 768 px
+
+**Cách kiểm.** Đo trong trình duyệt cloud với API giả lập: dải tab ở 390 px rộng
+263 px nhưng nội dung cần 870 px; hai nút cuộn `.MuiTabScrollButton-root` rộng
+40 px, `display: flex`, bấm nút trái thì `scrollLeft` 182 → 0. Ở 768 px dải tab
+rộng 625/870, bảng lịch sử AI rộng 663 px, `document.scrollWidth` = 753 px =
+bề rộng khung nên không tràn ngang.
+
+**Đã sửa.** `Tabs` ở `/admin` thêm `allowScrollButtonsMobile`: MUI mặc định ẩn
+nút cuộn ở màn < 600 px, nên trước đây tám tab bị cắt giữa chữ mà không có dấu
+hiệu nào cho biết còn tab phía sau. Sau khi bật, ở 390 px thấy hai mũi tên, tab
+đang bị khuất hiện dạng "Chất l…" (MUI tự cắt nhãn) và bấm được để cuộn.
+
+**Đã chạy.** `type-check` sạch, `eslint` sạch trên `page.tsx`, `test:unit`
+**305/305** (1 test mới canh `allowScrollButtonsMobile`), `test:i18n` 6/6 (không
+thêm chuỗi mới — chỉ thêm comment). Kiểm ngược: bỏ `allowScrollButtonsMobile`
+— test đỏ đúng chỗ.
+
+**Chưa kiểm.** Chưa thử 600–900 px ở mọi tab; chưa bấm thử ở trình duyệt di động
+thật (chỉ Playwright với viewport 390/768); ảnh chụp ở `preview-shots/` không commit.
+
 ## 2026-12-03 — Rà bố cục trang quản trị ở 1440 và 390 px (API giả lập)
 
 **Cách kiểm.** Chạy `next dev`, mở `/admin` trong trình duyệt cloud ở cỡ 1 440 và 390 px, chặn toàn bộ `/v1/**` bằng phản hồi giả (2 route, 3 + 2 khóa, 10 sự kiện

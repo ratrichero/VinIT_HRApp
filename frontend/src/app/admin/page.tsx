@@ -350,7 +350,10 @@ export default function AdminPage() {
       {success && <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSuccess(null)}>{t(success)}</Alert>}
       {loading ? <Box sx={{ textAlign: 'center', py: 8 }}><CircularProgress color="secondary" /></Box> : config && options && (
         <>
-          <Tabs value={section} onChange={(_, value: string) => setSection(value)} variant="scrollable" scrollButtons="auto" aria-label={t("Nhóm cấu hình AI")} sx={{ mb: 3 }}>
+          {/* `allowScrollButtonsMobile`: mặc định MUI ẩn nút cuộn ở màn < 600 px,
+              nên ở 390 px tám tab bị cắt giữa chữ mà không có dấu hiệu nào cho
+              biết còn tab phía sau. Bật lên thì hai mũi tên hiện khi có tab khuất. */}
+          <Tabs value={section} onChange={(_, value: string) => setSection(value)} variant="scrollable" scrollButtons="auto" allowScrollButtonsMobile aria-label={t("Nhóm cấu hình AI")} sx={{ mb: 3 }}>
             <Tab id="tab-operations" aria-controls="panel-operations" value="operations" label={t("Vận hành LLM")} /><Tab id="tab-quota" aria-controls="panel-quota" value="quota" label={t("Quota AI")} /><Tab id="tab-quality" aria-controls="panel-quality" value="quality" label={t("Chất lượng AI")} /><Tab id="tab-llm" aria-controls="panel-llm" value="llm" label={t("LLM chính")} /><Tab id="tab-aux" aria-controls="panel-aux" value="aux" label={t("LLM phụ")} /><Tab id="tab-queue" aria-controls="panel-queue" value="queue" label={t("Hàng đợi")} /><Tab id="tab-settings" aria-controls="panel-settings" value="settings" label={t("Cài đặt HR")} /><Tab id="tab-test-data" aria-controls="panel-test-data" value="test-data" label={t("Dọn dữ liệu test")} />
           </Tabs>
           <Box role="tabpanel" id="panel-operations" aria-labelledby="tab-operations" hidden={section !== 'operations'}>{section === 'operations' && <LlmOperations />}</Box>
