@@ -9,6 +9,7 @@ import {
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { useI18n } from '@/i18n/I18nProvider';
 import { adminApi } from '@/lib/api';
+import { MAX_API_KEY_ROWS, buildKeySlotPayload, hasReusedKeyRow, keyRowsProblem, type KeyRow } from '@/lib/apiKeySlots';
 
 export type LlmRoute = {
   config_id: string;
@@ -20,8 +21,20 @@ export type LlmRoute = {
   api_key_configured?: boolean;
   api_key_count?: number | null;
   api_key_hint?: string | null;
+  api_key_slots?: { hint?: string | null; label?: string | null; enabled?: boolean }[] | null;
+  api_key_enabled_count?: number | null;
   input_price_per_million_usd?: string | number | null;
   output_price_per_million_usd?: string | number | null;
+};
+
+type KeyRowState = KeyRow & { key: string };
+
+const normalizeEndpoint = (value: string) => value.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+
+const KEY_PROBLEM_MESSAGES: Record<string, string> = {
+  'too-many': 'Mỗi nhà cung cấp chỉ lưu tối đa 10 API key.',
+  'missing-value': 'Mỗi dòng API key mới cần nhập khóa.',
+  'no-enabled': 'Cần ít nhất một API key đang bật.',
 };
 
 type Props = {
@@ -49,7 +62,11 @@ export default function LlmRouteCard({
   const { t } = useI18n();
   const [model, setModel] = useState(route.model_name);
   const [baseUrl, setBaseUrl] = useState(route.api_base || '');
-  const [apiKeys, setApiKeys] = useState('');
+  // Mỗi dòng là một khóa đã lưu (tham chiếu vị trí) hoặc khóa mới cần nhập;
+  // thứ tự dòng là thứ tự xoay vòng, khóa tắt vẫn giữ nhưng không dùng.
+  const [keyRows, setKeyRows] = useState<KeyRowState[]>(() => (route.api_key_slots || []).map((slot, index) => ({
+    key: `slot-${index}`, reuseIndex: index, value: '', label: slot.label || '', enabled: slot.enabled !== false,
+  })));
   const [temperature, setTemperature] = useState(String(route.temperature_default));
   const [inputPrice, setInputPrice] = useState(route.input_price_per_million_usd == null ? '' : String(route.input_price_per_million_usd));
   const [outputPrice, setOutputPrice] = useState(route.output_price_per_million_usd == null ? '' : String(route.output_price_per_million_usd));
@@ -60,8 +77,16 @@ export default function LlmRouteCard({
   const [testResult, setTestResult] = useState<string | null>(null);
 
   const isCompatible = route.provider === 'compatible';
-  const keyReusable = isCompatible && Boolean(route.api_key_configured)
-    && baseUrl.trim().replace(/\/+$/, '') === (route.api_base || '').trim().replace(/\/+$/, '');
+  // Khóa đã lưu chỉ dùng lại được khi Base URL không đổi; server cũng chặn.
+  const canReuseStoredKeys = normalizeEndpoint(baseUrl) === normalizeEndpoint(route.api_base || '');
+  const validateKeyRows = () => {
+    const problem = keyRowsProblem(keyRows);
+    if (problem) throw new Error(t(KEY_PROBLEM_MESSAGES[problem]));
+    if (!keyRows.length) throw new Error(t('Vui lòng nhập API Key cho nhà cung cấp này.'));
+    if (hasReusedKeyRow(keyRows) && !canReuseStoredKeys) {
+      throw new Error(t('Base URL đã đổi; khóa cũ không dùng lại được. Xóa dòng khóa cũ hoặc nhập khóa mới.'));
+    }
+  };
 
   const payload = () => {
     const value = Number(temperature);
@@ -72,10 +97,7 @@ export default function LlmRouteCard({
     if (!validPrice(inputPrice) || !validPrice(outputPrice)) {
       throw new Error(t('Giá phải từ 0 đến 1.000.000, tối đa 6 chữ số thập phân.'));
     }
-    const enteredKeys = apiKeys.split('\n').map(value => value.trim()).filter(Boolean);
-    if (isCompatible && !enteredKeys.length && !keyReusable) {
-      throw new Error(t('Vui lòng nhập API Key cho nhà cung cấp này.'));
-    }
+    if (isCompatible) validateKeyRows();
     return {
       provider: route.provider,
       provider_name: route.provider_name || undefined,
@@ -88,7 +110,10 @@ export default function LlmRouteCard({
       // thì không lồng thêm chuỗi con.
       fallback_config_ids: primary ? chainFallbackIds : [],
       fallback_destinations_approved: primary && chainFallbackIds.length > 0,
-      ...(enteredKeys.length ? { api_keys: enteredKeys } : keyReusable ? { reuse_config_id: route.config_id } : {}),
+      ...(isCompatible && keyRows.length ? {
+        api_key_slots: buildKeySlotPayload(keyRows),
+        ...(hasReusedKeyRow(keyRows) ? { reuse_config_id: route.config_id } : {}),
+      } : {}),
     };
   };
 
@@ -108,24 +133,41 @@ export default function LlmRouteCard({
     const newId = created.data.config_id as string;
     if (primary) {
       await adminApi.enableAiConfig(newId);
-      setApiKeys('');
       await onChanged();
     } else {
-      setApiKeys('');
       await onReplace(route.config_id, newId);
     }
     setOk(t('Đã lưu thẻ này thành phiên bản mới.'));
   });
 
   const testConnection = () => run(async () => {
+    if (isCompatible) validateKeyRows();
     const body = payload();
     const response = await adminApi.testAiConnection({
       provider: body.provider, provider_name: body.provider_name, model_name: body.model_name,
       api_base: body.api_base, temperature_default: body.temperature_default,
-      ...(apiKeys.trim() ? { api_keys: apiKeys.split('\n').map(value => value.trim()).filter(Boolean) } : keyReusable ? { reuse_config_id: route.config_id } : {}),
+      ...(isCompatible && keyRows.length ? {
+        api_key_slots: buildKeySlotPayload(keyRows),
+        ...(hasReusedKeyRow(keyRows) ? { reuse_config_id: route.config_id } : {}),
+      } : {}),
     });
     const data = response.data;
     setTestResult(`${data.message}${data.latency_ms != null ? ` · ${data.latency_ms} ms` : ''}`);
+  });
+
+  const updateKeyRow = (key: string, patch: Partial<KeyRow>) => setKeyRows(rows => rows.map(row => (
+    row.key === key ? { ...row, ...patch } : row)));
+  const addKeyRow = () => setKeyRows(rows => [...rows, {
+    key: `new-${Date.now()}-${Math.round(Math.random() * 1000000)}`,
+    reuseIndex: null, value: '', label: '', enabled: true,
+  }]);
+  const removeKeyRow = (key: string) => setKeyRows(rows => rows.filter(row => row.key !== key));
+  const moveKeyRow = (index: number, delta: -1 | 1) => setKeyRows(rows => {
+    const target = index + delta;
+    if (index < 0 || index >= rows.length || target < 0 || target >= rows.length) return rows;
+    const next = [...rows];
+    [next[index], next[target]] = [next[target], next[index]];
+    return next;
   });
 
   const toggle = (on: boolean) => run(async () => {
@@ -157,13 +199,47 @@ export default function LlmRouteCard({
         <TextField fullWidth size="small" label="Model" value={model} onChange={e => setModel(e.target.value)} disabled={disabled} />
         <TextField fullWidth size="small" label="Base URL" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} disabled={disabled} />
         {isCompatible && (
-          <TextField fullWidth multiline minRows={1} maxRows={6} size="small"
-            type="password" label="API Key" value={apiKeys}
-            onChange={e => setApiKeys(e.target.value)} autoComplete="new-password" disabled={disabled}
-            placeholder={keyReusable ? t('Để trống để giữ khóa đã lưu') : t('Mỗi dòng một API key')}
-            helperText={route.api_key_configured
-              ? `${t('Đã lưu')} ${route.api_key_count || 1} ${t('khóa')} ${route.api_key_hint || ''}`
-              : t('Chưa lưu API key')} />
+          <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 1.5, display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Typography variant="caption" fontWeight={700}>{t('Khóa API')}</Typography>
+              <Typography variant="caption" color="text.secondary">
+                {keyRows.filter(row => row.enabled).length}/{keyRows.length} · {t('Thứ tự xoay vòng từ trên xuống')}
+              </Typography>
+              <Button size="small" sx={{ ml: 'auto' }} onClick={addKeyRow} disabled={disabled || keyRows.length >= MAX_API_KEY_ROWS}>{t('Thêm khóa')}</Button>
+            </Box>
+            {keyRows.map((row, index) => (
+              <Box key={row.key} sx={{ border: '1px dashed', borderColor: 'divider', borderRadius: 1.5, p: 1, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}>
+                  <Chip size="small" label={`${index + 1}`} />
+                  {row.reuseIndex !== null && (
+                    <Typography variant="caption" color="text.secondary">
+                      {t('Đã lưu')} {route.api_key_slots?.[row.reuseIndex]?.hint || route.api_key_hint || ''}
+                    </Typography>
+                  )}
+                  <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}>
+                    <FormControlLabel sx={{ m: 0 }} control={<Switch size="small" checked={row.enabled} onChange={e => updateKeyRow(row.key, { enabled: e.target.checked })} disabled={disabled} />} label={<Typography variant="caption">{t('Bật khóa')}</Typography>} />
+                    <Button size="small" disabled={disabled || index === 0} onClick={() => moveKeyRow(index, -1)} aria-label={`${t('Đưa lên')} ${index + 1}`}>{t('Lên')}</Button>
+                    <Button size="small" disabled={disabled || index === keyRows.length - 1} onClick={() => moveKeyRow(index, 1)} aria-label={`${t('Đưa xuống')} ${index + 1}`}>{t('Xuống')}</Button>
+                    <Button size="small" disabled={disabled} onClick={() => removeKeyRow(row.key)} aria-label={`${t('Xóa khóa')} ${index + 1}`}>{t('Xóa')}</Button>
+                  </Box>
+                </Box>
+                {row.reuseIndex === null && (
+                  <TextField fullWidth size="small" type="password" label="API Key" value={row.value}
+                    onChange={e => updateKeyRow(row.key, { value: e.target.value })} autoComplete="new-password"
+                    disabled={disabled} placeholder={t('Dán khóa mới')} inputProps={{ maxLength: 500 }} />
+                )}
+                <TextField fullWidth size="small" label={t('Ghi chú khóa')} value={row.label}
+                  onChange={e => updateKeyRow(row.key, { label: e.target.value })} disabled={disabled}
+                  placeholder={t('Ví dụ: project A')} inputProps={{ maxLength: 120 }} />
+              </Box>
+            ))}
+            <Typography variant="caption" color="text.secondary">
+              {t('Khóa tắt vẫn được giữ nhưng không dùng; khóa bật dùng theo thứ tự, khóa sau thử khi khóa trước bị từ chối.')}
+            </Typography>
+            {!canReuseStoredKeys && hasReusedKeyRow(keyRows) && <Typography variant="caption" color="error">
+              {t('Base URL đã đổi; khóa cũ không dùng lại được. Xóa dòng khóa cũ hoặc nhập khóa mới.')}
+            </Typography>}
+          </Box>
         )}
 
         <Button size="small" variant="text" startIcon={<ExpandMoreIcon sx={{ transform: advanced ? 'rotate(180deg)' : 'none' }} />}

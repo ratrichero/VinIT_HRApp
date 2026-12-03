@@ -9,6 +9,37 @@ nhánh đang làm, (3) push lên nhánh đó. Nhánh chung duy nhất của dự
 `freebuff/1434fda45407dc1a68600843` (nhánh `feature/ux-finish-application` đã được
 bỏ; nội dung của nó nằm trọn trong nhánh chung).
 
+## 2026-12-03 — Quản lý từng API key trên thẻ nhà cung cấp
+
+**Vấn đề.** Ô API Key là một vùng nhiều dòng: muốn bỏ một khóa, đổi thứ tự hay tạm tắt
+một khóa, Admin phải dán lại cả danh sách. Mọi khóa đều tham gia xoay vòng và không có
+ghi chú nào để biết khóa thuộc project nào.
+
+**Thay đổi.**
+- Mỗi phần tử của `api_key_ciphertexts` có thể là object `{ciphertext, hint, label,
+  enabled}`; chuỗi ciphertext cũ vẫn đọc được (khóa bật, không nhãn). Không cần migration:
+  cột đã là JSONB và view công khai chỉ đếm phần tử.
+- `/ai/config` nhận thêm `api_key_slots: [{reuse_index|value, label, enabled}]` (≤10, mỗi
+  dòng đúng một nguồn): khóa đã lưu tham chiếu theo vị trí trong `reuse_config_id`, khóa
+  mới nhập plaintext; gửi chung với `api_key`/`api_keys` bị 400; phải còn ít nhất một khóa
+  bật; chỉ dùng lại được khi cùng Base URL.
+- Kích hoạt giải mã kiểm tra mọi khóa và từ chối phiên bản chỉ có khóa tắt; khi xoay vòng
+  chỉ dùng khóa bật. Active/list trả `api_key_slots` (hint/nhãn/bật, không ciphertext),
+  `api_key_enabled_count`; hint theo khóa bật đầu tiên.
+- Thẻ nhà cung cấp: mỗi khóa là một hàng có ghi chú, công tắc bật/tắt, nút lên/xuống/xóa
+  và ô nhập chỉ cho khóa mới. Lưu thẻ gửi danh sách slot nên khóa cũ không bị gõ lại; ô
+  dán cả danh sách bị bỏ.
+
+**Đã chạy.** Backend `pytest backend/tests -q` trên DB trắng — **1202 passed, 0 skipped**;
+`ruff` phạm vi CI sạch. Frontend `npm run type-check` sạch, `eslint` sạch, `test:i18n`
+**6/6**, `test:unit` **289/289** (6 test mới trong `tests/api-key-slots.test.cjs`). Kiểm
+ngược bốn lần, mỗi lần đỏ đúng test: bỏ lọc khóa tắt khi giải mã; ép mọi slot thành bật
+khi lưu; bỏ kiểm "còn khóa bật"; bỏ `reuse_index` khỏi payload.
+
+**Chưa kiểm.** Chưa mở trang trên trình duyệt nên chưa xem các hàng khóa thực tế (chưa
+kiểm 390 px, chưa thử 10 khóa trên một thẻ). Chưa áp lên Supabase (không có migration
+mới). Phiên bản cũ không có nhãn/hint từng khóa nên chỉ khóa đầu hiện hint.
+
 ## 2026-12-03 — Hoàn tác và so sánh hai phiên bản trong lịch sử LLM chính
 
 **Vấn đề.** Lịch sử phiên bản chỉ có nút "Kích hoạt" cho mọi bản cũ. Sau khi lưu thẻ

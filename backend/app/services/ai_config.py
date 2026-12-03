@@ -14,7 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 from sqlalchemy import text
 
 from app.core.config import settings
-from app.services.ai_secrets import AISecretError, decrypt_api_keys
+from app.services.ai_secrets import AISecretError, decrypt_api_key, key_slot_entries
 
 
 class AIConfigError(ValueError):
@@ -129,10 +129,14 @@ def public_runtime(runtime: dict[str, Any]) -> dict[str, Any]:
     if isinstance(runtime.get("bge_chain"), dict):
         chain = runtime["bge_chain"]
         public["bge_chain"] = {**chain, "routes": [public_runtime(route) for route in chain.get("routes", [])]}
-    keys = runtime.get("api_keys")
-    public["api_key_count"] = (
-        len(keys) if isinstance(keys, list) and keys else int(runtime.get("api_key_count") or 0)
-    )
+    slots = runtime.get("api_key_slots")
+    if isinstance(slots, list) and slots:
+        public["api_key_slots"] = [dict(slot) for slot in slots]
+        public["api_key_count"] = len(slots)
+        public["api_key_enabled_count"] = sum(1 for slot in slots if slot.get("enabled", True))
+    else:
+        public["api_key_count"] = int(runtime.get("api_key_count") or 0)
+        public["api_key_enabled_count"] = int(runtime.get("api_key_enabled_count") or 0)
     public["api_key_configured"] = bool(
         public["api_key_count"]
         or runtime.get("api_key_configured") or runtime.get("api_key")
@@ -187,26 +191,33 @@ def environment_runtime() -> dict[str, Any]:
 
 
 def _database_runtime(row, *, include_secret: bool = True) -> dict[str, Any]:
-    ciphertexts = list(row.get("api_key_ciphertexts") or [])
+    entries = key_slot_entries(row.get("api_key_ciphertexts") or [])
     legacy_ciphertext = row.get("api_key_ciphertext")
-    if not ciphertexts and legacy_ciphertext:
+    if not entries and legacy_ciphertext:
         # Phiên bản tạo trước migration 00047 chỉ có một khóa.
-        ciphertexts = [legacy_ciphertext]
+        entries = key_slot_entries([legacy_ciphertext])
+    if entries and entries[0]["hint"] is None:
+        # Phiên bản cũ chỉ có hint của khóa đầu, lưu ở cột riêng.
+        entries[0]["hint"] = row.get("api_key_hint")
+    enabled = [entry for entry in entries if entry["enabled"]]
     runtime = {"source": "database", "config_id": str(row["config_id"]), "provider": row["provider"],
                "provider_name": row.get("provider_name"),
                "model_name": row["model_name"], "api_base": row["api_base"],
                "temperature_default": float(row["temperature_default"]) if row["temperature_default"] is not None else None,
-               "api_key_configured": bool(ciphertexts), "api_key_count": len(ciphertexts),
+               "api_key_configured": bool(entries), "api_key_count": len(entries),
+               "api_key_enabled_count": len(enabled),
+               "api_key_slots": [{"hint": entry["hint"], "label": entry["label"],
+                                  "enabled": entry["enabled"]} for entry in entries],
                "api_key_hint": row.get("api_key_hint"),
                "input_price_per_million_usd": float(row["input_price_per_million_usd"]) if row.get("input_price_per_million_usd") is not None else None,
                "output_price_per_million_usd": float(row["output_price_per_million_usd"]) if row.get("output_price_per_million_usd") is not None else None}
-    if ciphertexts and include_secret:
+    if enabled and include_secret:
         try:
-            keys = decrypt_api_keys(ciphertexts)
+            keys = [decrypt_api_key(entry["ciphertext"]) for entry in enabled]
         except AISecretError as exc:
             raise AIConfigError(str(exc)) from None
         runtime["api_keys"] = keys
-        # Khóa đầu là khóa dùng trước; các khóa sau để xoay vòng khi bị từ chối.
+        # Khóa đầu tiên đang bật dùng trước; các khóa bật sau để xoay vòng.
         runtime["api_key"] = keys[0]
     return runtime
 
@@ -273,6 +284,8 @@ def hydrate_runtime_secret(db, runtime: dict[str, Any]) -> dict[str, Any]:
         hydrated["api_key"] = stored["api_key"]
     hydrated["api_key_configured"] = bool(stored.get("api_key_configured"))
     hydrated["api_key_count"] = int(stored.get("api_key_count") or 0)
+    hydrated["api_key_enabled_count"] = int(stored.get("api_key_enabled_count") or 0)
+    hydrated["api_key_slots"] = list(stored.get("api_key_slots") or [])
     hydrated["api_key_hint"] = stored.get("api_key_hint")
     if stored.get("api_keys"):
         hydrated["api_keys"] = list(stored["api_keys"])

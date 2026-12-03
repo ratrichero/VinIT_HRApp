@@ -4428,6 +4428,62 @@ def test_admin_stores_multiple_provider_keys_in_order_and_reuses_them(client, se
     assert reused.status_code == 201, reused.text
     assert reused.json()["api_key_count"] == 3, "dùng lại Base URL phải chép cả danh sách khóa"
 
+    # Quản lý từng khóa: đổi thứ tự, đổi ghi chú, tắt tạm và thêm khóa mới bằng
+    # cách tham chiếu vị trí — không phải gõ lại cả danh sách.
+    managed = client.post("/v1/admin/ai/config", headers=admin, json={
+        **{k: v for k, v in payload.items() if k != "api_keys"},
+        "reuse_config_id": body["config_id"],
+        "api_key_slots": [
+            {"reuse_index": 2, "label": "  Khóa dự án C  ", "enabled": True},
+            {"reuse_index": 0, "label": None, "enabled": False},
+            {"value": "fourth-key-4444", "label": "Khóa mới", "enabled": True},
+        ],
+    })
+    assert managed.status_code == 201, managed.text
+    managed_body = managed.json()
+    assert managed_body["api_key_count"] == 3
+    assert managed_body["api_key_enabled_count"] == 2
+    assert [slot["enabled"] for slot in managed_body["api_key_slots"]] == [True, False, True]
+    assert managed_body["api_key_slots"][0]["label"] == "Khóa dự án C", "ghi chú được chuẩn hoá"
+    assert managed_body["api_key_slots"][0]["hint"].endswith("3333")
+    assert managed_body["api_key_hint"].endswith("3333"), "hint lấy khóa đang bật đầu tiên"
+    assert "fourth-key-4444" not in managed.text and "first-key-1111" not in managed.text
+    with engine.connect() as conn:
+        managed_stored = conn.execute(text("""
+            SELECT api_key_ciphertexts FROM app_private.ai_configuration_versions
+            WHERE config_id=:id
+        """), {"id": managed_body["config_id"]}).scalar_one()
+    assert decrypt_api_keys(managed_stored) == [
+        "third-key-3333", "first-key-1111", "fourth-key-4444",
+    ], "giữ thứ tự; khóa tắt vẫn lưu nhưng không dùng"
+
+    listed_managed = next(item for item in client.get("/v1/admin/ai/config", headers=admin).json()
+                          if item["config_id"] == managed_body["config_id"])
+    assert listed_managed["api_key_enabled_count"] == 2
+    assert [slot["label"] for slot in listed_managed["api_key_slots"]] == [
+        "Khóa dự án C", None, "Khóa mới",
+    ]
+
+    no_keys = {k: v for k, v in payload.items() if k != "api_keys"}
+    assert client.post("/v1/admin/ai/config", headers=admin, json={
+        **no_keys, "reuse_config_id": managed_body["config_id"],
+        "api_key_slots": [{"reuse_index": 0, "enabled": False}],
+    }).status_code == 400, "không thể lưu phiên bản chỉ có khóa tắt"
+    assert client.post("/v1/admin/ai/config", headers=admin, json={
+        **no_keys, "reuse_config_id": managed_body["config_id"],
+        "api_key_slots": [{"reuse_index": 9}],
+    }).status_code == 400, "vị trí khóa dùng lại phải tồn tại"
+    assert client.post("/v1/admin/ai/config", headers=admin, json={
+        **payload, "reuse_config_id": managed_body["config_id"],
+        "api_key_slots": [{"reuse_index": 0}],
+    }).status_code == 400, "không gửi cả api_keys và api_key_slots"
+    new_only = client.post("/v1/admin/ai/config", headers=admin, json={
+        **no_keys,
+        "api_key_slots": [{"value": "one-key-1111"}, {"value": "two-key-2222", "enabled": False}],
+    })
+    assert new_only.status_code == 201, new_only.text
+    assert new_only.json()["api_key_enabled_count"] == 1, "khóa mới không cần phiên bản nguồn"
+
     both = client.post("/v1/admin/ai/config", headers=admin, json={
         **payload, "api_key": "single-key-4444",
     })

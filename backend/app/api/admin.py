@@ -4,7 +4,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import text
 
 from app.core.config import settings
@@ -29,11 +29,15 @@ from app.services.ai_secrets import (
     AISecretConfigurationError,
     AISecretError,
     api_key_hint,
+    clean_key_label,
+    decrypt_api_key,
     decrypt_api_keys,
     encrypt_api_key,
-    encrypt_api_keys,
+    encrypt_key_slot,
     encryption_ready,
+    key_slot_entries,
     normalize_api_key,
+    public_key_slots,
 )
 from app.services.app_settings import (
     SettingError,
@@ -67,6 +71,27 @@ from app.services.semantic_diagnostics import get_semantic_counters
 router = APIRouter()
 
 
+class APIKeySlotInput(BaseModel):
+    """Một dòng khóa trong danh sách gửi lên: khóa mới hoặc khóa đã lưu dùng lại.
+
+    Khóa đã lưu được tham chiếu bằng vị trí trong phiên bản nguồn nên không
+    phải gõ lại cả danh sách chỉ để bỏ, đổi thứ tự hay tắt một khóa.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    reuse_index: int | None = Field(default=None, ge=0, le=9)
+    value: str | None = Field(default=None, max_length=500, repr=False)
+    label: str | None = Field(default=None, max_length=120)
+    enabled: bool = True
+
+    @model_validator(mode="after")
+    def _one_source(self):
+        has_value = bool(self.value and self.value.strip())
+        if (self.reuse_index is None) == (not has_value):
+            raise ValueError("Mỗi dòng API key cần đúng một nguồn: khóa mới hoặc khóa đã lưu.")
+        return self
+
+
 class AIConfigUpdateRequest(BaseModel):
     # api_key is write-only: it is encrypted before storage and is never
     # returned by any endpoint, audit record or operation snapshot.
@@ -79,6 +104,7 @@ class AIConfigUpdateRequest(BaseModel):
     # Nhiều khóa của cùng một nhà cung cấp: mỗi dòng một khóa, khóa đầu dùng
     # trước, các khóa sau xoay vòng khi khóa trước bị từ chối.
     api_keys: list[str] | None = Field(default=None, max_length=10)
+    api_key_slots: list[APIKeySlotInput] | None = Field(default=None, max_length=10)
     temperature_default: float = Field(default=0.1, ge=0, le=1)
     input_price_per_million_usd: Decimal | None = Field(default=None, ge=0, le=1000000, max_digits=18, decimal_places=6, allow_inf_nan=False)
     output_price_per_million_usd: Decimal | None = Field(default=None, ge=0, le=1000000, max_digits=18, decimal_places=6, allow_inf_nan=False)
@@ -247,6 +273,96 @@ def _stored_key_config_id_for_endpoint(db, runtime: dict, reuse_config_id: str |
     return str(active["config_id"]) if same_endpoint else None
 
 
+def _source_key_entries(db, runtime: dict, reuse_config_id: str | None) -> list[dict]:
+    """Slot đã mã hoá của phiên bản nguồn; chỉ dùng được cho cùng endpoint."""
+    reusable_id = _stored_key_config_id_for_endpoint(db, runtime, reuse_config_id)
+    if not reusable_id:
+        raise HTTPException(status_code=400, detail="Không thể dùng lại khóa cho Base URL này")
+    row = db.execute(text("""
+        SELECT api_key_ciphertext, api_key_ciphertexts
+        FROM app_private.ai_configuration_versions WHERE config_id = :id
+    """), {"id": reusable_id}).mappings().one()
+    entries = key_slot_entries(row["api_key_ciphertexts"] or [])
+    if not entries and row["api_key_ciphertext"]:
+        entries = key_slot_entries([row["api_key_ciphertext"]])
+    return entries
+
+
+def _submitted_key_entries(db, runtime: dict, *, api_key: str | None, api_keys: list[str],
+                           slots: list[APIKeySlotInput], reuse_config_id: str | None) -> list[dict]:
+    """Slot đã mã hoá theo đúng thứ tự gửi lên; khóa cũ chép nguyên ciphertext."""
+    sources = [name for name, sent in (("api_key", api_key is not None), ("api_keys", bool(api_keys)),
+                                       ("api_key_slots", bool(slots))) if sent]
+    if len(sources) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Chỉ gửi một trong api_keys, api_key hoặc api_key_slots, không gửi cùng lúc.",
+        )
+    if api_key is not None:
+        api_keys = [api_key]
+    if slots:
+        entries = []
+        source: list[dict] = []
+        if any(slot.reuse_index is not None for slot in slots):
+            if not reuse_config_id:
+                raise HTTPException(status_code=400, detail="Cần chọn phiên bản nguồn để dùng lại khóa")
+            source = _source_key_entries(db, runtime, reuse_config_id)
+        for slot in slots:
+            if slot.reuse_index is not None:
+                if slot.reuse_index >= len(source):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Dòng khóa dùng lại không tồn tại trong phiên bản nguồn",
+                    )
+                reused = source[slot.reuse_index]
+                entries.append({"ciphertext": reused["ciphertext"], "hint": reused["hint"],
+                                "label": clean_key_label(slot.label), "enabled": slot.enabled})
+            else:
+                entries.append(encrypt_key_slot(slot.value or "", label=slot.label, enabled=slot.enabled))
+    elif api_keys:
+        entries = [encrypt_key_slot(value, label=None, enabled=True) for value in api_keys]
+    elif reuse_config_id and runtime["provider"] == "compatible":
+        # Không gửi khóa: dùng lại nguyên danh sách của phiên bản nguồn (hành vi cũ).
+        entries = _source_key_entries(db, runtime, reuse_config_id)
+    else:
+        entries = []
+    if len(entries) > 10:
+        raise HTTPException(status_code=400, detail="Mỗi nhà cung cấp chỉ lưu tối đa 10 API key.")
+    if entries and not any(entry["enabled"] for entry in entries):
+        raise HTTPException(status_code=400, detail="Cần ít nhất một API key đang bật.")
+    return entries
+
+
+def _plaintext_key_inputs(db, runtime: dict, *, api_key: str | None, api_keys: list[str],
+                          slots: list[APIKeySlotInput], reuse_config_id: str | None) -> dict:
+    """Khóa plaintext đang bật để test kết nối; không lưu và không trả ra API."""
+    if api_key is not None:
+        api_keys = [api_key]
+    keys: list[str] = []
+    if slots:
+        source = _source_key_entries(db, runtime, reuse_config_id) if any(
+            slot.reuse_index is not None for slot in slots) else []
+        for slot in slots:
+            if not slot.enabled:
+                continue
+            if slot.reuse_index is not None:
+                if slot.reuse_index >= len(source):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Dòng khóa dùng lại không tồn tại trong phiên bản nguồn",
+                    )
+                keys.append(decrypt_api_key(source[slot.reuse_index]["ciphertext"]))
+            else:
+                keys.append(normalize_api_key(slot.value or ""))
+        if not keys:
+            raise HTTPException(status_code=400, detail="Cần ít nhất một API key đang bật.")
+    elif api_keys:
+        keys = [normalize_api_key(value) for value in api_keys]
+    if not keys:
+        return {}
+    return {"api_keys": keys, "api_key": keys[0], "api_key_configured": True}
+
+
 def _validate_llm_fallbacks(db, fallback_ids: list[str], *, primary_id: str | None = None) -> None:
     if len(fallback_ids) > 3 or len(set(fallback_ids)) != len(fallback_ids):
         raise HTTPException(status_code=400, detail="Danh sách LLM dự phòng không hợp lệ")
@@ -287,6 +403,19 @@ async def list_ai_configs(current_user: dict = Depends(require_admin_role)):
                        OR jsonb_array_length(api_key_ciphertexts) > 0
                    ) AS api_key_configured,
                    jsonb_array_length(api_key_ciphertexts) AS api_key_count,
+                   (
+                       SELECT count(*) FROM jsonb_array_elements(api_key_ciphertexts) AS item(slot)
+                       WHERE COALESCE((slot->>'enabled')::boolean, true)
+                   ) AS api_key_enabled_count,
+                   COALESCE((
+                       SELECT jsonb_agg(jsonb_build_object(
+                           'hint', COALESCE(slot->>'hint',
+                                            CASE WHEN item.ordinality = 1 THEN api_key_hint END),
+                           'label', slot->>'label',
+                           'enabled', COALESCE((slot->>'enabled')::boolean, true)
+                       ) ORDER BY item.ordinality)
+                       FROM jsonb_array_elements(api_key_ciphertexts) WITH ORDINALITY AS item(slot, ordinality)
+                   ), '[]'::jsonb) AS api_key_slots,
                    api_key_hint
             FROM app_private.ai_configuration_versions ORDER BY created_at DESC, config_id DESC LIMIT 100
         """)).mappings().all()
@@ -450,6 +579,8 @@ async def create_ai_config(request: AIConfigUpdateRequest, current_user: dict = 
     submitted = request.model_dump()
     api_key = submitted.pop("api_key")
     api_keys = submitted.pop("api_keys") or []
+    submitted.pop("api_key_slots")
+    key_slots = request.api_key_slots or []
     reuse_config_id = submitted.pop("reuse_config_id")
     fallback_ids = [str(value) for value in submitted.pop("fallback_config_ids")]
     approved = submitted.pop("fallback_destinations_approved")
@@ -459,48 +590,28 @@ async def create_ai_config(request: AIConfigUpdateRequest, current_user: dict = 
         submitted,
         require_provider_name=submitted["provider"] == "compatible",
     )
-    if api_key is not None and api_keys:
-        raise HTTPException(
-            status_code=400,
-            detail="Chỉ gửi api_keys (danh sách) hoặc api_key (một khóa), không gửi cả hai.",
-        )
-    if api_key is not None:
-        api_keys = [api_key]
-    if api_keys and runtime["provider"] != "compatible":
+    if (api_key is not None or api_keys or key_slots) and runtime["provider"] != "compatible":
         raise HTTPException(
             status_code=400,
             detail="API key chỉ áp dụng cho nhà cung cấp OpenAI Compatible.",
         )
 
-    api_key_ciphertexts: list[str] = []
-    stored_hint = None
-    if api_keys:
-        try:
-            normalized_keys = [normalize_api_key(value) for value in api_keys]
-            api_key_ciphertexts = encrypt_api_keys(normalized_keys)
-            stored_hint = api_key_hint(normalized_keys[0])
-        except AISecretConfigurationError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from None
-        except AISecretError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
-
     db = SessionLocal()
     try:
         _lock_active_admin(db, current_user["user_id"])
         _validate_llm_fallbacks(db, fallback_ids)
-        if runtime["provider"] == "compatible" and not api_keys:
-            reusable_id = _stored_key_config_id_for_endpoint(db, runtime, str(reuse_config_id) if reuse_config_id else None)
-            if reuse_config_id and not reusable_id:
-                raise HTTPException(status_code=400, detail="Không thể dùng lại khóa cho Base URL này")
-            if reusable_id:
-                active = db.execute(text("""
-                    SELECT api_key_ciphertext, api_key_ciphertexts, api_key_hint
-                    FROM app_private.ai_configuration_versions WHERE config_id = :id
-                """), {"id": reusable_id}).mappings().one()
-                api_key_ciphertexts = list(active["api_key_ciphertexts"] or [])
-                if not api_key_ciphertexts and active["api_key_ciphertext"]:
-                    api_key_ciphertexts = [active["api_key_ciphertext"]]
-                stored_hint = active["api_key_hint"]
+        try:
+            api_key_entries = _submitted_key_entries(
+                db, runtime, api_key=api_key, api_keys=api_keys, slots=key_slots,
+                reuse_config_id=str(reuse_config_id) if reuse_config_id else None,
+            )
+        except AISecretConfigurationError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
+        except AISecretError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        stored_hint = next((entry["hint"] for entry in api_key_entries if entry["enabled"]), None)
+        if stored_hint is None and api_key_entries:
+            stored_hint = api_key_entries[0]["hint"]
         row = db.execute(text("""
             INSERT INTO app_private.ai_configuration_versions
                 (provider, provider_name, model_name, deployment_mode, api_base,
@@ -514,7 +625,7 @@ async def create_ai_config(request: AIConfigUpdateRequest, current_user: dict = 
                       temperature_default, input_price_per_million_usd, output_price_per_million_usd, status, created_at, fallback_config_ids,
                       (jsonb_array_length(api_key_ciphertexts) > 0) AS api_key_configured,
                       jsonb_array_length(api_key_ciphertexts) AS api_key_count, api_key_hint
-        """), {**runtime, "api_key_ciphertexts": json.dumps(api_key_ciphertexts),
+        """), {**runtime, "api_key_ciphertexts": json.dumps(api_key_entries),
                "api_key_hint": stored_hint, "fallback_ids": json.dumps(fallback_ids),
                "user_id": current_user["user_id"]}).mappings().one()
         db.execute(text("""
@@ -522,7 +633,10 @@ async def create_ai_config(request: AIConfigUpdateRequest, current_user: dict = 
             VALUES (:user_id, 'CREATE_AI_CONFIG', 'AI_CONFIG', :id, 'DRAFT')
         """), {"user_id": current_user["user_id"], "id": row["config_id"]})
         db.commit()
-        return dict(row)
+        body = dict(row)
+        body["api_key_slots"] = public_key_slots(api_key_entries)
+        body["api_key_enabled_count"] = sum(1 for entry in api_key_entries if entry["enabled"])
+        return body
     except Exception:
         db.rollback()
         raise
@@ -536,10 +650,13 @@ async def test_ai_connection(request: AIConfigUpdateRequest, current_user: dict 
     submitted = request.model_dump()
     api_key = submitted.pop("api_key")
     api_keys = submitted.pop("api_keys") or []
-    if api_key is not None and api_keys:
-        raise HTTPException(status_code=400, detail="Chỉ gửi api_keys hoặc api_key, không gửi cả hai.")
-    if api_key is not None:
-        api_keys = [api_key]
+    submitted.pop("api_key_slots")
+    key_slots = request.api_key_slots or []
+    if sum(1 for sent in (api_key is not None, bool(api_keys), bool(key_slots)) if sent) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Chỉ gửi một trong api_keys, api_key hoặc api_key_slots, không gửi cùng lúc.",
+        )
     submitted.pop("fallback_config_ids")
     submitted.pop("fallback_destinations_approved")
     reuse_config_id = submitted.pop("reuse_config_id")
@@ -547,7 +664,7 @@ async def test_ai_connection(request: AIConfigUpdateRequest, current_user: dict 
         submitted,
         require_provider_name=submitted["provider"] == "compatible",
     )
-    if api_keys and runtime["provider"] != "compatible":
+    if (api_key is not None or api_keys or key_slots) and runtime["provider"] != "compatible":
         raise HTTPException(
             status_code=400,
             detail="API key chỉ áp dụng cho nhà cung cấp OpenAI Compatible.",
@@ -557,29 +674,31 @@ async def test_ai_connection(request: AIConfigUpdateRequest, current_user: dict 
     db = SessionLocal()
     try:
         _lock_active_admin(db, current_user["user_id"])
-        if api_keys:
+        if api_key is not None or api_keys or key_slots:
             try:
-                runtime["api_keys"] = [normalize_api_key(value) for value in api_keys]
-                runtime["api_key"] = runtime["api_keys"][0]
-                runtime["api_key_configured"] = True
+                runtime.update(_plaintext_key_inputs(
+                    db, runtime, api_key=api_key, api_keys=api_keys, slots=key_slots,
+                    reuse_config_id=str(reuse_config_id) if reuse_config_id else None,
+                ))
+            except AISecretConfigurationError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from None
             except AISecretError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from None
-        elif runtime["provider"] == "compatible":
-            reusable_config_id = _stored_key_config_id_for_endpoint(db, runtime, str(reuse_config_id) if reuse_config_id else None)
-            if reuse_config_id and not reusable_config_id:
+        elif runtime["provider"] == "compatible" and reuse_config_id:
+            reusable_config_id = _stored_key_config_id_for_endpoint(db, runtime, str(reuse_config_id))
+            if not reusable_config_id:
                 raise HTTPException(status_code=400, detail="Không thể dùng lại khóa cho Base URL này")
-            if reusable_config_id:
-                try:
-                    stored = get_runtime_by_id(db, reusable_config_id, include_secret=True)
-                except AIConfigError:
-                    raise HTTPException(status_code=503, detail="Không thể đọc khóa API đã lưu") from None
-                if not stored or not stored.get("api_key"):
-                    raise HTTPException(status_code=503, detail="Không thể đọc khóa API đã lưu")
-                # A connection test may try a new model at the same endpoint;
-                # use the endpoint-bound key without presenting it as a pinned
-                # snapshot of the old model.
-                runtime["api_key"] = stored["api_key"]
-                runtime["api_key_configured"] = True
+            try:
+                stored = get_runtime_by_id(db, reusable_config_id, include_secret=True)
+            except AIConfigError:
+                raise HTTPException(status_code=503, detail="Không thể đọc khóa API đã lưu") from None
+            if not stored or not stored.get("api_key"):
+                raise HTTPException(status_code=503, detail="Không thể đọc khóa API đã lưu")
+            # A connection test may try a new model at the same endpoint;
+            # use the endpoint-bound key without presenting it as a pinned
+            # snapshot of the old model.
+            runtime["api_key"] = stored["api_key"]
+            runtime["api_key_configured"] = True
     finally:
         db.close()
 
@@ -609,12 +728,14 @@ async def enable_ai_config(config_id: UUID, current_user: dict = Depends(require
             require_provider_name=row["provider"] == "compatible",
         )
         _validate_llm_fallbacks(db, row["fallback_config_ids"] or [], primary_id=str(config_id))
-        ciphertexts = list(row["api_key_ciphertexts"] or [])
-        if not ciphertexts and row["api_key_ciphertext"]:
-            ciphertexts = [row["api_key_ciphertext"]]
-        if ciphertexts:
+        entries = key_slot_entries(list(row["api_key_ciphertexts"] or []))
+        if not entries and row["api_key_ciphertext"]:
+            entries = key_slot_entries([row["api_key_ciphertext"]])
+        if entries:
+            if not any(entry["enabled"] for entry in entries):
+                raise HTTPException(status_code=400, detail="Cần ít nhất một API key đang bật.")
             try:
-                decrypt_api_keys(ciphertexts)
+                decrypt_api_keys(entries)
             except AISecretError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from None
         db.execute(text("""

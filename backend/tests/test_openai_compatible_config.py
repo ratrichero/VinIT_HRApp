@@ -431,3 +431,73 @@ async def test_llm_call_rotates_to_the_next_key_after_auth_failure(monkeypatch):
 
     assert await LLMClient()._call_llm("system", "synthetic") == {"ok": True}
     assert seen == ["Bearer first-key-1234567890", "Bearer second-key-1234567890"]
+
+
+def test_key_slots_keep_order_labels_and_skip_disabled_keys(monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from app.core.config import settings
+    from app.services.ai_secrets import (
+        decrypt_api_keys,
+        enabled_api_keys,
+        encrypt_key_slot,
+        public_key_slots,
+    )
+
+    monkeypatch.setattr(settings, "AI_CONFIG_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    entries = [
+        encrypt_key_slot("first-key-1111", label="  Dự án A  ", enabled=True),
+        encrypt_key_slot("second-key-2222", label="", enabled=False),
+        encrypt_key_slot("third-key-3333", label=None, enabled=True),
+    ]
+    assert enabled_api_keys(entries) == ["first-key-1111", "third-key-3333"]
+    slots = public_key_slots(entries)
+    assert [slot["enabled"] for slot in slots] == [True, False, True]
+    assert slots[0]["label"] == "Dự án A" and slots[0]["hint"] == "••••1111"
+    assert slots[1]["label"] is None
+    assert "first-key-1111" not in str(entries), "không lưu plaintext"
+    assert decrypt_api_keys(entries) == [
+        "first-key-1111", "second-key-2222", "third-key-3333",
+    ]
+
+
+def test_legacy_key_slots_are_enabled_and_have_no_label():
+    from app.services.ai_secrets import key_slot_entries, public_key_slots
+
+    assert public_key_slots(["ciphertext-1"]) == [{"hint": None, "label": None, "enabled": True}]
+    assert key_slot_entries(["ciphertext-1"])[0]["enabled"] is True
+
+
+def test_key_label_and_slot_inputs_are_validated():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.api.admin import AIConfigUpdateRequest, APIKeySlotInput
+
+    with pytest.raises(ValidationError):
+        APIKeySlotInput(reuse_index=0, value="sk-12345678")
+    with pytest.raises(ValidationError):
+        APIKeySlotInput()
+    assert APIKeySlotInput(reuse_index=2, label=" A ").enabled is True
+    request = AIConfigUpdateRequest(
+        provider="compatible", provider_name="OpenRouter", model_name="vendor/custom-model",
+        api_base="https://openrouter.ai/api/v1",
+        api_key_slots=[{"reuse_index": 0, "label": "A", "enabled": False}],
+    )
+    assert request.api_key_slots[0].reuse_index == 0
+
+
+def test_public_runtime_exposes_slot_metadata_without_secrets():
+    from app.services.ai_config import public_runtime
+
+    public = public_runtime({
+        "provider": "compatible",
+        "api_key": "plaintext-should-not-appear",
+        "api_key_slots": [
+            {"hint": "••••1111", "label": "A", "enabled": True},
+            {"hint": "••••2222", "label": None, "enabled": False},
+        ],
+    })
+    assert public["api_key_count"] == 2 and public["api_key_enabled_count"] == 1
+    assert public["api_key_slots"][1]["enabled"] is False
+    assert "plaintext-should-not-appear" not in str(public)

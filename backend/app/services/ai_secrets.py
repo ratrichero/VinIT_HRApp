@@ -62,16 +62,81 @@ def encrypt_api_keys(values: list[str]) -> list[str]:
     """Mã hoá từng khóa trong danh sách, giữ đúng thứ tự xoay vòng."""
     if not values:
         raise AISecretError("Cần ít nhất một API key.")
-    if len(values) > 10:
+    if len(values) > MAX_API_KEYS:
         raise AISecretError("Mỗi nhà cung cấp chỉ lưu tối đa 10 API key.")
     return [encrypt_api_key(value) for value in values]
 
 
-def decrypt_api_keys(ciphertexts: list[str]) -> list[str]:
-    """Giải mã danh sách ciphertext; khóa đầu là khóa dùng trước."""
-    if not isinstance(ciphertexts, list):
+MAX_API_KEYS = 10
+
+
+def clean_key_label(value: str | None) -> str | None:
+    """Ghi chú ngắn cho một khóa, không chứa ký tự điều khiển."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise AISecretError("Ghi chú API key không hợp lệ.")
+    label = value.strip()
+    if not label:
+        return None
+    if len(label) > 120 or any(ord(character) < 32 or ord(character) == 127 for character in label):
+        raise AISecretError(
+            "Ghi chú API key không hợp lệ; tối đa 120 ký tự, không chứa ký tự điều khiển."
+        )
+    return label
+
+
+def key_slot_entries(entries) -> list[dict]:
+    """Chuẩn hoá danh sách đã lưu thành slot có ghi chú/trạng thái.
+
+    Phiên bản tạo trước khi có quản lý từng khóa lưu mỗi phần tử là một chuỗi
+    ciphertext; chúng là khóa đang bật, không có ghi chú.
+    """
+    if not isinstance(entries, list):
         raise AISecretError("Danh sách API key đã lưu không hợp lệ.")
-    return [decrypt_api_key(value) for value in ciphertexts]
+    slots = []
+    for entry in entries:
+        if isinstance(entry, str):
+            if not entry:
+                raise AISecretError("Danh sách API key đã lưu không hợp lệ.")
+            slots.append({"ciphertext": entry, "hint": None, "label": None, "enabled": True})
+            continue
+        if not isinstance(entry, dict):
+            raise AISecretError("Danh sách API key đã lưu không hợp lệ.")
+        ciphertext = entry.get("ciphertext")
+        if not isinstance(ciphertext, str) or not ciphertext:
+            raise AISecretError("Danh sách API key đã lưu không hợp lệ.")
+        enabled = entry.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise AISecretError("Danh sách API key đã lưu không hợp lệ.")
+        hint = entry.get("hint")
+        slots.append({"ciphertext": ciphertext, "hint": hint if isinstance(hint, str) else None,
+                      "label": clean_key_label(entry.get("label")), "enabled": enabled})
+    return slots
+
+
+def encrypt_key_slot(value: str, *, label: str | None, enabled: bool) -> dict:
+    """Một khóa mới thành slot đã mã hoá, kèm ghi chú và trạng thái bật/tắt."""
+    normalized = normalize_api_key(value)
+    return {"ciphertext": encrypt_api_key(normalized), "hint": api_key_hint(normalized),
+            "label": clean_key_label(label), "enabled": bool(enabled)}
+
+
+def public_key_slots(entries) -> list[dict]:
+    """Metadata của từng khóa để hiển thị; không có ciphertext hay plaintext."""
+    return [{"hint": slot["hint"], "label": slot["label"], "enabled": slot["enabled"]}
+            for slot in key_slot_entries(entries)]
+
+
+def decrypt_api_keys(entries) -> list[str]:
+    """Giải mã mọi slot theo thứ tự; khóa đầu tiên là khóa dùng trước."""
+    return [decrypt_api_key(slot["ciphertext"]) for slot in key_slot_entries(entries)]
+
+
+def enabled_api_keys(entries) -> list[str]:
+    """Giải mã các khóa đang bật, giữ thứ tự để xoay vòng; bỏ khóa tắt."""
+    return [decrypt_api_key(slot["ciphertext"])
+            for slot in key_slot_entries(entries) if slot["enabled"]]
 
 
 def decrypt_api_key(ciphertext: str) -> str:
