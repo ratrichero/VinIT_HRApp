@@ -36,13 +36,6 @@ from app.services.redaction import (
 
 logger = get_logger(__name__)
 
-# Khóa bị nhà cung cấp từ chối (401/403/429) được tạm nghỉ trong tiến trình này để
-# tác vụ kế tiếp thử khóa khác thay vì lặp lại lỗi vừa gặp. Đây là bộ nhớ tiến
-# trình, không phải trạng thái lưu bền: hết hạn thì khóa được thử lại, và không
-# bao giờ ẩn toàn bộ khóa (xem `_usable_api_keys`).
-KEY_COOLDOWN_SECONDS = 60
-_KEY_COOLDOWNS: dict[str, float] = {}
-
 
 def _text_sha256(value: str) -> str:
     return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
@@ -368,28 +361,9 @@ class LLMClient:
             if key and key not in keys:
                 keys.append(key)
         if keys:
-            return cls._usable_api_keys(keys)
+            return keys
         deployment_key = cls._resolve_api_key(runtime)
         return [deployment_key] if deployment_key else [None]
-
-    @staticmethod
-    def _key_fingerprint(api_key: str) -> str:
-        return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
-
-    @classmethod
-    def _usable_api_keys(cls, keys: list[str]) -> list[str]:
-        """Bỏ khóa đang tạm nghỉ; nếu tất cả đang nghỉ thì vẫn thử đủ danh sách."""
-        now = time.monotonic()
-        for fingerprint, until in list(_KEY_COOLDOWNS.items()):
-            if until <= now:
-                _KEY_COOLDOWNS.pop(fingerprint, None)
-        usable = [key for key in keys if cls._key_fingerprint(key) not in _KEY_COOLDOWNS]
-        return usable or keys
-
-    @classmethod
-    def _cooldown_api_key(cls, api_key: str | None) -> None:
-        if api_key:
-            _KEY_COOLDOWNS[cls._key_fingerprint(api_key)] = time.monotonic() + KEY_COOLDOWN_SECONDS
 
     @staticmethod
     def _resolve_api_key(runtime: dict[str, Any]) -> str | None:
@@ -460,7 +434,6 @@ class LLMClient:
                             and key_index + 1 < len(api_keys)):
                         logger.warning("Rotating provider API key after a rejected test",
                                        status_code=response.status_code, key_index=key_index)
-                        self._cooldown_api_key(api_key)
                         continue
                     break
         except httpx.TimeoutException:
@@ -765,7 +738,6 @@ class LLMClient:
                                 and key_index + 1 < len(api_keys)):
                             logger.warning("Rotating provider API key after rejection",
                                            status_code=http_status, key_index=key_index)
-                            self._cooldown_api_key(api_key)
                             continue
                         break
                     duration_ms = min(86400000, max(0, round((time.monotonic() - started_at) * 1000)))

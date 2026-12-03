@@ -9,6 +9,32 @@ nhánh đang làm, (3) push lên nhánh đó. Nhánh chung duy nhất của dự
 `freebuff/1434fda45407dc1a68600843` (nhánh `feature/ux-finish-application` đã được
 bỏ; nội dung của nó nằm trọn trong nhánh chung).
 
+## 2026-12-03 — Bỏ tạm nghỉ khóa trong bộ nhớ tiến trình
+
+**Vấn đề.** Cooldown 60 giây giữ trong dict của tiến trình chỉ có tác dụng giữa các
+request trong **cùng** process. Chạy nhiều worker thì mỗi worker tự học riêng: một khóa
+hỏng vẫn bị thử một lần ở từng worker, và quản trị viên vẫn thấy khóa "bật" trong khi
+ứng dụng lặng lẽ bỏ qua nó. Lợi ích thật chỉ là bỏ một vòng 401 (ước lượng dưới 300 ms,
+chưa đo) cho mỗi lần gọi LLM trong 60 giây — trong khi vòng lặp của **một** request đã
+sẵn sàng xoay sang khóa kế tiếp, nên phần đắt của việc lặp lỗi trong cùng tác vụ đã
+được chặn từ trước.
+
+**Thay đổi.** Bỏ `KEY_COOLDOWN_SECONDS`, `_KEY_COOLDOWNS`, `_key_fingerprint`,
+`_usable_api_keys`, `_cooldown_api_key`; `_resolve_api_keys` trả danh sách khóa đúng thứ
+tự Admin nhập (không ẩn khóa nào), vòng xoay 401/403/429 trong từng request giữ nguyên.
+Bỏ 2 test cooldown và một assert trong test xoay vòng.
+
+**Cách làm đúng nếu sau này cần (chưa làm).** Đọc `Retry-After` của phản hồi thay vì
+60 giây cố định, và lưu trạng thái theo từng khóa ở chỗ dùng chung — bảng DB (`llm_usage`
+đã ghi lỗi quota theo route) hoặc Redis — để mọi worker đọc cùng một sự thật và
+Quota Health thấy được lý do khóa bị bỏ qua.
+
+**Đã chạy.** Backend `pytest backend/tests -q` trên DB local có `TEST_DATABASE_URL` —
+**1202 passed, 0 skipped** (giảm đúng 2 test đã bỏ); `ruff` sạch.
+
+**Chưa kiểm.** Chưa đo độ trễ thật khi khóa hỏng trên nhiều worker; con số dưới 300 ms là
+ước lượng, không phải kết quả đo.
+
 ## 2026-12-03 — `errorDetail` ở mọi chỗ bắt lỗi của khu quản trị
 
 **Vấn đề.** Trước đây chỉ thẻ nhà cung cấp (`LlmRouteCard`) dùng `errorDetail`; mọi chỗ
