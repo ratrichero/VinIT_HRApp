@@ -6,14 +6,15 @@ import * as React from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Card, CardContent, Checkbox, Chip,
-  CircularProgress, FormControl, FormControlLabel, Grid, InputLabel, MenuItem, Select, Tab, Tabs, TextField,
-  Typography,
+  CircularProgress, FormControl, FormControlLabel, Grid, InputLabel, MenuItem, Select, Tab, Table, TableBody,
+  TableCell, TableHead, TableRow, Tabs, TextField, Typography,
 } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { adminApi } from '@/lib/api';
 import { moveRoute } from '@/lib/orderedRoutes';
 import { formatUsd } from '@/lib/llmCost';
+import { diffVersionSnapshots, latestUndoTarget, type VersionDiffKey } from '@/lib/llmVersionHistory';
 import LlmOperations from './LlmOperations';
 import LlmRouteCard, { type LlmRoute } from './LlmRouteCard';
 import AiQuality from './AiQuality';
@@ -25,13 +26,23 @@ type WorkerHealth = { pending: number; processing: number; stale_heartbeat: numb
 type RuntimeConfig = { config_id?: string | null; provider: string; provider_name?: string | null; model_name: string; api_base?: string | null; temperature_default: number; external_api_allowed: boolean; api_key_configured?: boolean; api_key_hint?: string | null; fallbacks?: RuntimeConfig[]; input_price_per_million_usd?: number | string | null; output_price_per_million_usd?: number | string | null };
 type LlmUsageSummary = { attempts: number; priced_attempts: number; unpriced_attempts: number; estimated_usd: string | number | null; first_observed_at: string | null; by_config: { config_id: string | null; model_name: string; provider: string; estimated_usd: string | number | null; unpriced_attempts: number }[] };
 type AIOptions = { models: string[]; endpoints: string[]; external_api_allowed: boolean; custom_openai_compatible?: { api_key_encryption_configured: boolean } };
-type ConfigVersion = RuntimeConfig & { config_id: string; status: string; created_at: string };
+type ConfigVersion = RuntimeConfig & {
+  config_id: string; status: string; created_at: string;
+  enabled_at?: string | null; disabled_at?: string | null;
+  fallback_config_ids?: string[] | null; api_key_count?: number | null;
+};
 type ConnectionTestResult = { ok: boolean; status_code?: number | null; latency_ms?: number; provider_name?: string | null; model?: string; provider_returned_model?: string | null; error_code?: string; message: string };
 type AuxDraft = { config_id: string; service_type: 'BGE' | 'LTR'; config: Record<string, string | number | null>; api_key_configured: boolean; api_key_hint?: string | null; created_at: string };
 type LtrModel = { model_version: string; status: string; artifact_sha256?: string | null; data_sha256?: string | null; metrics?: Record<string, unknown> };
 type LtrSelection = { selection_id: string; mode: string; model_version?: string | null; artifact_sha256?: string | null };
 
 const normalizeBaseUrl = (value: string) => value.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+const DIFF_LABELS: Record<VersionDiffKey, string> = {
+  provider: 'Nhà cung cấp', model: 'Model', baseUrl: 'Base URL',
+  inputPrice: 'Giá vào / 1 triệu token', outputPrice: 'Giá ra / 1 triệu token',
+  apiKeys: 'Số khóa API', chain: 'Chuỗi dự phòng',
+};
+const versionLabel = (version: ConfigVersion) => `${version.provider_name || version.provider} · ${version.model_name}`;
 
 export default function AdminPage() {
   const { t, dateLocale } = useI18n();
@@ -41,6 +52,7 @@ export default function AdminPage() {
   const [allowed, setAllowed] = useState(false);
   const [options, setOptions] = useState<AIOptions | null>(null);
   const [versions, setVersions] = useState<ConfigVersion[]>([]);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
   const [health, setHealth] = useState<WorkerHealth | null>(null);
   const [provider, setProvider] = useState('local');
   const [providerName, setProviderName] = useState('');
@@ -290,6 +302,32 @@ export default function AdminPage() {
     await load({ llm: true });
   };
 
+  // Hoàn tác = kích hoạt lại phiên bản bị tắt gần nhất (bản vừa bị thay thế).
+  // Bản nháp chưa từng chạy nên không có `disabled_at`, không phải đích hoàn tác.
+  const undoTarget = latestUndoTarget(versions);
+  const comparedVersions = compareIds
+    .map(id => versions.find(version => version.config_id === id))
+    .filter((version): version is ConfigVersion => Boolean(version));
+  const diffRows = comparedVersions.length === 2
+    ? diffVersionSnapshots(comparedVersions[0], comparedVersions[1], id => {
+        const route = versions.find(version => version.config_id === id);
+        return route ? versionLabel(route) : null;
+      })
+    : [];
+  const toggleCompare = (id: string) => setCompareIds(current => (current.includes(id)
+    ? current.filter(item => item !== id) : [...current, id].slice(-2)));
+  const undoActivation = async () => {
+    if (!undoTarget || !undoTarget.disabled_at) return;
+    if (!window.confirm(t("Hoàn tác sẽ kích hoạt lại {0} và tắt bản đang chạy. Tác vụ đang chạy giữ cấu hình đã ghim. Tiếp tục?", versionLabel(undoTarget)))) return;
+    try {
+      setSaving(true); setError(null); setSuccess(null);
+      await adminApi.enableAiConfig(undoTarget.config_id);
+      await load({ llm: true });
+      setSuccess(t("Đã hoàn tác về phiên bản trước; tác vụ đang chạy giữ cấu hình đã ghim."));
+    } catch (err: any) { setError(err.response?.data?.detail || t("Không thể hoàn tác cấu hình AI.")); }
+    finally { setSaving(false); }
+  };
+
   const activate = async (id: string) => {
     if (!window.confirm(t("Kích hoạt cấu hình LLM mới cho các tác vụ tiếp theo?"))) return;
     try {
@@ -453,13 +491,23 @@ export default function AdminPage() {
           </Accordion>
           {versions.length > 0 && <Card variant="outlined" sx={{ mt: 3 }}><CardContent sx={{ p: 3 }}>
             <Typography variant="h4" sx={{ mb: 2 }}>{t("Lịch sử phiên bản")}</Typography>
+            {undoTarget && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', border: '1px dashed', borderColor: 'divider', borderRadius: 2, p: 1.5, mb: 2 }}>
+              <Typography variant="body2" sx={{ flex: '1 1 260px', minWidth: 0 }}>
+                {t("Bản trước: {0} · tắt lúc {1}", versionLabel(undoTarget), new Date(undoTarget.disabled_at as string).toLocaleString(dateLocale))}
+              </Typography>
+              <Button size="small" variant="outlined" disabled={saving} onClick={undoActivation}>{t("Hoàn tác")}</Button>
+            </Box>}
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>{t("Chọn hai phiên bản để so sánh model, Base URL, giá, số khóa và chuỗi dự phòng.")}</Typography>
             {versions.map(version => <Box key={version.config_id} sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap', py: 1 }}>
-              <Box sx={{ minWidth: 0 }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                  <Typography variant="body2" fontWeight={600} sx={{ flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>{version.provider_name ? `${version.provider_name} · ` : ''}{version.model_name}</Typography>
-                  <Chip size="small" variant="outlined" sx={{ flexShrink: 0 }} color={version.status === 'ACTIVE' ? 'primary' : 'default'} label={t(version.status === "ACTIVE" ? "Đang hoạt động cấu hình" : version.status === "DRAFT" ? "Bản nháp cấu hình" : "Đã tắt cấu hình")} />
+              <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, minWidth: 0 }}>
+                <Checkbox size="small" checked={compareIds.includes(version.config_id)} onChange={() => toggleCompare(version.config_id)} inputProps={{ 'aria-label': `${t("So sánh")} ${versionLabel(version)}` }} sx={{ p: 0.5, mt: 0.25 }} />
+                <Box sx={{ minWidth: 0 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                    <Typography variant="body2" fontWeight={600} sx={{ flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>{version.provider_name ? `${version.provider_name} · ` : ''}{version.model_name}</Typography>
+                    <Chip size="small" variant="outlined" sx={{ flexShrink: 0 }} color={version.status === 'ACTIVE' ? 'primary' : 'default'} label={t(version.status === "ACTIVE" ? "Đang hoạt động cấu hình" : version.status === "DRAFT" ? "Bản nháp cấu hình" : "Đã tắt cấu hình")} />
+                  </Box>
+                  <Typography variant="caption" color="text.secondary" sx={{ wordBreak: 'break-all' }}>{version.api_base || t("Không có endpoint")} · {new Date(version.created_at).toLocaleString(dateLocale)} · {version.api_key_configured ? `${t("Đã lưu API key")} ${version.api_key_hint || ''}`.trim() : t("Chưa lưu API key")}</Typography>
                 </Box>
-                <Typography variant="caption" color="text.secondary" sx={{ wordBreak: 'break-all' }}>{version.api_base || t("Không có endpoint")} · {new Date(version.created_at).toLocaleString(dateLocale)} · {version.api_key_configured ? `${t("Đã lưu API key")} ${version.api_key_hint || ''}`.trim() : t("Chưa lưu API key")}</Typography>
               </Box>
               <Box sx={{ display: 'flex', gap: 0.5, flexShrink: 0, flexWrap: 'wrap' }}>
                 <Button size="small" disabled={saving} onClick={() => editLlm(version)}>{t("Tạo phiên bản từ thẻ này")}</Button>
@@ -469,6 +517,28 @@ export default function AdminPage() {
                 {version.status !== 'ACTIVE' && <Button size="small" disabled={saving} onClick={() => activate(version.config_id)}>{t("Kích hoạt")}</Button>}
               </Box>
             </Box>)}
+            {comparedVersions.length === 2 && <Box sx={{ mt: 3, pt: 2, borderTop: '1px solid', borderColor: 'divider' }}>
+              <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }}>{t("So sánh hai phiên bản")}</Typography>
+              <Box sx={{ overflowX: 'auto' }}>
+                <Table size="small" aria-label={t("So sánh hai phiên bản")}>
+                  <TableHead><TableRow>
+                    <TableCell>{t("Thuộc tính")}</TableCell>
+                    <TableCell>{versionLabel(comparedVersions[0])}</TableCell>
+                    <TableCell>{versionLabel(comparedVersions[1])}</TableCell>
+                    <TableCell align="right">{t("Khác")}</TableCell>
+                  </TableRow></TableHead>
+                  <TableBody>
+                    {diffRows.map(row => <TableRow key={row.key} sx={row.changed ? { bgcolor: 'action.hover' } : undefined}>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>{t(DIFF_LABELS[row.key])}</TableCell>
+                      <TableCell sx={{ wordBreak: 'break-all' }}>{row.values[0]}</TableCell>
+                      <TableCell sx={{ wordBreak: 'break-all' }}>{row.values[1]}</TableCell>
+                      <TableCell align="right">{row.changed ? <Chip size="small" color="warning" label={t("Khác")} /> : <Typography variant="caption" color="text.secondary">{t("Giống")}</Typography>}</TableCell>
+                    </TableRow>)}
+                  </TableBody>
+                </Table>
+              </Box>
+              <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>{t("Giá tính theo USD / 1 triệu token; số khóa là khóa API đã lưu trên phiên bản.")}</Typography>
+            </Box>}
           </CardContent></Card>}
           </Grid>
           <Grid item xs={12} md={4}>

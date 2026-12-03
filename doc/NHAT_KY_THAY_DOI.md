@@ -9,6 +9,38 @@ nhánh đang làm, (3) push lên nhánh đó. Nhánh chung duy nhất của dự
 `freebuff/1434fda45407dc1a68600843` (nhánh `feature/ux-finish-application` đã được
 bỏ; nội dung của nó nằm trọn trong nhánh chung).
 
+## 2026-12-03 — Hoàn tác và so sánh hai phiên bản trong lịch sử LLM chính
+
+**Vấn đề.** Lịch sử phiên bản chỉ có nút "Kích hoạt" cho mọi bản cũ. Sau khi lưu thẻ
+(tạo phiên bản mới rồi kích hoạt), muốn quay lại bản trước phải tự tìm đúng dòng trong
+danh sách tới 100 bản — không có dấu hiệu nào cho biết bản nào vừa bị thay thế. Muốn biết
+hai bản khác nhau ở đâu (model, Base URL, giá, số khóa, chuỗi dự phòng) phải mở từng thẻ.
+
+**Thay đổi.**
+- `frontend/src/lib/llmVersionHistory.ts`: `latestUndoTarget` chọn bản bị tắt gần nhất
+  (`disabled_at` lớn nhất; hòa thì bản tạo sau, rồi `config_id`), bỏ qua bản ACTIVE và bản
+  nháp/dữ liệu cũ chưa từng chạy; `diffVersionSnapshots` dựng bảy dòng diff: nhà cung cấp,
+  model, Base URL, giá vào, giá ra, số khóa, chuỗi dự phòng.
+- Lịch sử phiên bản: hàng "Bản trước: … · tắt lúc …" kèm nút **Hoàn tác** (chỉ hiện khi có
+  bản từng chạy); bấm thì hỏi xác nhận, kích hoạt lại đúng bản đó cùng chuỗi dự phòng đã
+  lưu, và báo rõ tác vụ đang chạy giữ cấu hình đã ghim.
+- Mỗi dòng có ô chọn **So sánh** (giữ tối đa hai bản); chọn hai bản thì hiện bảng so sánh
+  cạnh nhau, dòng khác nhau được tô nền và đánh dấu "Khác", dòng giống ghi "Giống".
+  Chuỗi dự phòng so theo `config_id` chứ không theo tên hiển thị, nên hai chuỗi khác nhau
+  vẫn hiện "Khác" kể cả khi trùng tên.
+- Không đổi API backend: danh sách `/v1/admin/ai/config` đã trả `enabled_at`, `disabled_at`,
+  `fallback_config_ids`, `api_key_count`; chỉ thêm phần đọc các trường đó ở frontend.
+
+**Đã chạy.** `npm run type-check` sạch; `npx eslint` hai file sửa sạch; `npm run test:i18n`
+**6/6**; `npm run test:unit` **283/283** (thêm 6 test trong
+`tests/llm-version-history.test.cjs`). Kiểm ngược hai lần, mỗi lần đỏ đúng test: bỏ điều kiện
+"phải từng chạy" → test bản nháp/dữ liệu cũ đỏ; so chuỗi theo tên hiển thị thay vì
+`config_id` → test chuỗi dự phòng đỏ.
+
+**Chưa kiểm.** Chưa mở trang trên trình duyệt (API thật hay giả lập) nên chưa xem bảng diff
+và nút hoàn tác thực tế, chưa kiểm bố cục 390 px. Chưa kích hoạt lại trên DB thật. Bản ghi
+bị tắt trước khi có `disabled_at` không có hàng hoàn tác — vẫn dùng nút "Kích hoạt" trong danh sách.
+
 ## 2026-12-02 — Nhiều API key cho một nhà cung cấp, xoay vòng khi bị từ chối
 
 **Vấn đề.** Mỗi phiên bản cấu hình chỉ giữ một `api_key_ciphertext`, nên một nhà cung cấp
