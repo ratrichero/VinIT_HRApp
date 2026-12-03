@@ -92,6 +92,25 @@ def test_payload_describes_every_setting_for_the_screen():
         assert item["min"] <= item["value"] <= item["max"]
 
 
+def test_budget_is_kept_in_cents_and_the_message_names_usd():
+    spec = SETTINGS["llm_monthly_budget_usd_cents"]
+
+    assert spec.unit == "usd_cents" and spec.default == 0, "0 = tắt cảnh báo"
+    assert validated_value("llm_monthly_budget_usd_cents", 2500) == 2500
+    with pytest.raises(SettingError, match="0.00–10000.00 USD"):
+        validated_value("llm_monthly_budget_usd_cents", spec.maximum + 1)
+    with pytest.raises(SettingError, match="xu"):
+        validated_value("llm_monthly_budget_usd_cents", 12.5)
+    assert save_setting(FakeDB(), "llm_monthly_budget_usd_cents", 2500, "user-1") == 2500
+
+
+def test_payload_says_which_unit_each_setting_uses():
+    payload = {item["key"]: item for item in public_payload(load_settings(FakeDB()))}
+
+    assert payload["deadline_soon_days"]["unit"] == "days"
+    assert payload["llm_monthly_budget_usd_cents"]["unit"] == "usd_cents"
+
+
 def _queue(deadline_at, *, soon_days):
     counts = summarize_applications([])
     workflow = build_workflow(

@@ -25,7 +25,7 @@ import TestDataPurge from './TestDataPurge';
 
 type WorkerHealth = { pending: number; processing: number; stale_heartbeat: number; long_running: number; failed_24h: number; recoveries_24h: number; oldest_pending_seconds: number };
 type RuntimeConfig = { config_id?: string | null; provider: string; provider_name?: string | null; model_name: string; api_base?: string | null; temperature_default: number; external_api_allowed: boolean; api_key_configured?: boolean; api_key_hint?: string | null; fallbacks?: RuntimeConfig[]; input_price_per_million_usd?: number | string | null; output_price_per_million_usd?: number | string | null };
-type LlmUsageSummary = { attempts: number; priced_attempts: number; unpriced_attempts: number; estimated_usd: string | number | null; first_observed_at: string | null; by_config: { config_id: string | null; model_name: string; provider: string; estimated_usd: string | number | null; unpriced_attempts: number }[] };
+type LlmUsageSummary = { attempts: number; priced_attempts: number; unpriced_attempts: number; estimated_usd: string | number | null; first_observed_at: string | null; month_estimated_usd?: string | number | null; month_priced_attempts?: number; month_unpriced_attempts?: number; month_started_at?: string | null; budget_usd_cents?: number; budget_usd?: number; budget_exceeded?: boolean; by_config: { config_id: string | null; model_name: string; provider: string; estimated_usd: string | number | null; unpriced_attempts: number }[] };
 type AIOptions = { models: string[]; endpoints: string[]; external_api_allowed: boolean; custom_openai_compatible?: { api_key_encryption_configured: boolean } };
 type ConfigVersion = RuntimeConfig & {
   config_id: string; status: string; created_at: string;
@@ -549,6 +549,18 @@ export default function AdminPage() {
               {[config, ...(config.fallbacks || [])].map((item, index) => <Box key={item.config_id || index} sx={{ mt: 1.5 }}><Typography variant="body2" fontWeight={700}>{index + 1}. {item.provider_name || item.provider}</Typography><Typography variant="caption" color="text.secondary">{item.model_name} · {item.api_key_hint || '—'}</Typography></Box>)}
               <Typography variant="h6" sx={{ mt: 3 }}>{t("Chi phí LLM ước tính")}</Typography>
               <Typography variant="h5" sx={{ mt: 1 }}>{formatUsd(usage?.estimated_usd)}</Typography>
+              {(usage?.budget_usd_cents ?? 0) > 0 && (
+                <Alert severity={usage?.budget_exceeded ? 'warning' : 'info'} sx={{ mt: 1.5, mb: 1 }} data-testid="llm-budget-banner">
+                  {usage?.budget_exceeded
+                    ? t("Đã vượt ngân sách LLM tháng này: {0} / {1}. Chỉ là cảnh báo — lời gọi LLM không bị chặn.", formatUsd(usage?.month_estimated_usd), formatUsd(usage?.budget_usd))
+                    : t("Ngân sách LLM tháng này: {0} / {1}.", formatUsd(usage?.month_estimated_usd), formatUsd(usage?.budget_usd))}
+                  {(usage?.month_unpriced_attempts ?? 0) > 0 && (
+                    <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>
+                      {t("Chưa tính được trong tháng: {0} lượt, nên con số này là mức tối thiểu.", usage?.month_unpriced_attempts ?? 0)}
+                    </Typography>
+                  )}
+                </Alert>
+              )}
               {usage?.first_observed_at && <Typography variant="caption" color="text.secondary" display="block">{t("Từ lượt ghi nhận đầu tiên")}: {new Date(usage.first_observed_at).toLocaleString(dateLocale)}</Typography>}
               <Typography variant="caption" color="text.secondary" display="block">{t("Lượt có giá")}: {usage?.priced_attempts ?? 0} · {t("Chưa tính được")}: {usage?.unpriced_attempts ?? 0}</Typography>
               {(usage?.by_config || []).slice(0, 5).map((item, index) => <Typography key={item.config_id || `environment-${index}`} variant="caption" display="block" sx={{ mt: 0.5, wordBreak: 'break-word' }}>{versions.find(version => version.config_id === item.config_id)?.provider_name || item.provider} · {item.model_name}: {formatUsd(item.estimated_usd)} · {t("Chưa tính được")}: {item.unpriced_attempts}</Typography>)}

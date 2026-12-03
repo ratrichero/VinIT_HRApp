@@ -47,8 +47,9 @@ def seed():
         # xanh nhưng không còn chứng minh điều nó nói. Giữ dòng thì cả hai đúng.
         conn.execute(text(
             "INSERT INTO app_private.app_settings (setting_key, value_int, updated_by) VALUES "
-            "('deadline_soon_days', 7, NULL), ('waiting_attention_days', 7, NULL) "
-            "ON CONFLICT (setting_key) DO UPDATE SET value_int = 7, updated_by = NULL, updated_at = now()"
+            "('deadline_soon_days', 7, NULL), ('waiting_attention_days', 7, NULL), "
+            "('llm_monthly_budget_usd_cents', 0, NULL) "
+            "ON CONFLICT (setting_key) DO UPDATE SET value_int = EXCLUDED.value_int, updated_by = NULL, updated_at = now()"
         ))
         conn.execute(text("INSERT INTO app_private.ai_runtime_controls(service_type, enabled) VALUES ('BGE', false), ('LTR', false) ON CONFLICT (service_type) DO UPDATE SET enabled=false, updated_by=NULL"))
         conn.execute(text("UPDATE app_private.ai_configuration_versions SET status='DISABLED' WHERE status='ACTIVE'"))
@@ -2782,6 +2783,49 @@ def test_llm_operations_dashboard_aggregates_and_permissions(client, seed):
     page2 = client.get(path + '?days=30&limit=1&offset=1', headers=admin).json()
     assert page2['summary'] == summary and page2['events'][0]['attempt_id'] != result['events'][0]['attempt_id']
     assert 'api_key' not in response.text and 'content' not in response.text
+
+
+def test_monthly_llm_budget_warns_only_after_it_is_exceeded(client, seed):
+    """Ngân sách LLM: chỉ tính tháng hiện tại và chỉ cảnh báo, không chặn lời gọi."""
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO app_private.user_role_assignments(user_id,role_code) VALUES (:id,'ADMIN')"), {'id': seed['other']})
+        conn.execute(text("DELETE FROM app_private.llm_usage_attempts"))
+        # Lượt của tháng trước không được tính: nếu cộng dồn cả đời thì cảnh báo
+        # sẽ bật mãi sau tháng đầu tiên vượt ngân sách.
+        conn.execute(text("""
+            INSERT INTO app_private.llm_usage_attempts(created_at, provider, model_name, task_name, http_success, estimated_cost_usd)
+            VALUES (date_trunc('month', NOW()) - interval '1 day', 'synthetic', 'old', 'synthetic', true, 100),
+                   (now(), 'synthetic', 'test', 'synthetic', true, 0.50),
+                   (now(), 'synthetic', 'test', 'synthetic', false, NULL)
+        """))
+    path = '/v1/admin/ai/usage-summary'
+    admin = headers(seed['other'])
+    assert client.get(path, headers=headers(seed['hr'])).status_code == 403
+
+    summary = client.get(path, headers=admin).json()
+    from decimal import Decimal
+    assert Decimal(str(summary['month_estimated_usd'])) == Decimal('0.5'), 'chỉ tính tháng hiện tại'
+    assert summary['month_priced_attempts'] == 1 and summary['month_unpriced_attempts'] == 1
+    assert summary['month_started_at']
+    assert summary['budget_usd_cents'] == 0 and summary['budget_exceeded'] is False, '0 = tắt cảnh báo'
+
+    too_big = client.patch('/v1/admin/settings/llm_monthly_budget_usd_cents', headers=admin, json={'value': 1_000_001})
+    assert too_big.status_code == 422, 'giới hạn chung của payload là 1.000.000 xu'
+    saved = client.patch('/v1/admin/settings/llm_monthly_budget_usd_cents', headers=admin, json={'value': 40})
+    assert saved.status_code == 200, saved.text
+    summary = client.get(path, headers=admin).json()
+    assert summary['budget_usd_cents'] == 40 and summary['budget_usd'] == 0.4
+    assert summary['budget_exceeded'] is True, '0.50 vượt 0.40'
+
+    client.patch('/v1/admin/settings/llm_monthly_budget_usd_cents', headers=admin, json={'value': 50})
+    assert client.get(path, headers=admin).json()['budget_exceeded'] is False, \
+        'bằng đúng ngân sách thì chưa vượt'
+
+    # Trả lại mặc định và xoá lượt vừa chèn: bảng usage là trạng thái bền giữa
+    # các test, nên không dọn thì test khác đọc phải số của test này.
+    client.patch('/v1/admin/settings/llm_monthly_budget_usd_cents', headers=admin, json={'value': 0})
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM app_private.llm_usage_attempts"))
 
 
 def test_change_hiring_manager_permissions_and_share_history(client, seed):

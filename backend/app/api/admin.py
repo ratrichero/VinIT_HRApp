@@ -426,12 +426,25 @@ async def list_ai_configs(current_user: dict = Depends(require_admin_role)):
 
 @router.get("/ai/usage-summary")
 async def get_llm_usage_summary(current_user: dict = Depends(require_admin_role)):
+    """Tổng chi phí ước tính, và chi phí tháng này so với ngân sách Admin đặt.
+
+    Mốc "tháng" là `date_trunc('month', NOW())` của máy chủ cơ sở dữ liệu, không
+    phải múi giờ của người xem: hai người ở hai múi giờ phải thấy cùng một con số.
+    Ngân sách chỉ là cảnh báo, không chặn lời gọi LLM.
+    """
     db = SessionLocal()
     try:
         row = db.execute(text("""
             SELECT count(*) AS attempts, count(estimated_cost_usd) AS priced_attempts,
                    count(*) FILTER (WHERE estimated_cost_usd IS NULL) AS unpriced_attempts,
                    sum(estimated_cost_usd) AS estimated_usd,
+                   sum(estimated_cost_usd) FILTER (WHERE created_at >= date_trunc('month', NOW()))
+                       AS month_estimated_usd,
+                   count(*) FILTER (WHERE created_at >= date_trunc('month', NOW())
+                                      AND estimated_cost_usd IS NOT NULL) AS month_priced_attempts,
+                   count(*) FILTER (WHERE created_at >= date_trunc('month', NOW())
+                                      AND estimated_cost_usd IS NULL) AS month_unpriced_attempts,
+                   date_trunc('month', NOW()) AS month_started_at,
                    min(created_at) AS first_observed_at, max(created_at) AS last_observed_at
             FROM app_private.llm_usage_attempts
         """)).mappings().one()
@@ -444,7 +457,21 @@ async def get_llm_usage_summary(current_user: dict = Depends(require_admin_role)
             GROUP BY config_id, provider, model_name
             ORDER BY max(created_at) DESC LIMIT 50
         """)).mappings().all()
-        return {**dict(row), "by_config": [dict(item) for item in grouped]}
+        # Xu trong cơ sở dữ liệu, USD trong phản hồi: so sánh bằng Decimal để
+        # 0.45 không thành 0.44999999999999996 ở đúng mốc vượt ngân sách.
+        budget_cents = load_settings(db)["llm_monthly_budget_usd_cents"]
+        month_spent = row["month_estimated_usd"]
+        budget_exceeded = bool(
+            budget_cents > 0 and month_spent is not None
+            and Decimal(month_spent) * 100 > Decimal(budget_cents)
+        )
+        return {
+            **dict(row),
+            "budget_usd_cents": budget_cents,
+            "budget_usd": float(Decimal(budget_cents) / 100),
+            "budget_exceeded": budget_exceeded,
+            "by_config": [dict(item) for item in grouped],
+        }
     finally:
         db.close()
 
@@ -1474,7 +1501,10 @@ async def select_ltr_shadow(request: LTRSelectionRequest, current_user: dict = D
 
 class SettingUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    value: int = Field(ge=0, le=10000)
+    # Giới hạn chung rộng nhất của mọi cài đặt (ngân sách LLM: 1.000.000 xu =
+    # 10.000 USD); khoảng đúng của từng cài đặt do `validated_value` quyết định,
+    # vì chỉ chỗ đó biết cài đặt đó là ngày hay tiền.
+    value: int = Field(ge=0, le=1_000_000)
 
 
 @router.get("/settings")

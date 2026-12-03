@@ -9,6 +9,56 @@ nhánh đang làm, (3) push lên nhánh đó. Nhánh chung duy nhất của dự
 `freebuff/1434fda45407dc1a68600843` (nhánh `feature/ux-finish-application` đã được
 bỏ; nội dung của nó nằm trọn trong nhánh chung).
 
+## 2026-12-03 — Ngân sách LLM hằng tháng bằng USD và cảnh báo khi vượt
+
+**Vấn đề.** Tab LLM chính chỉ hiện tổng chi phí ước tính từ trước tới nay, không có
+mức trần nào: muốn biết "tháng này đã tiêu quá chưa" phải tự trừ bằng tay. Bảng
+`app_private.app_settings` chỉ có `value_int` và mọi cài đặt trong đó đều là **ngày**,
+giao diện còn ghi cứng chữ "ngày" ở nhãn ô nhập và câu khoảng.
+
+**Cách lưu (không cần migration).** Thêm cài đặt `llm_monthly_budget_usd_cents`:
+giá trị vẫn là số nguyên trong `value_int`, nhưng đơn vị là **xu** (1 USD = 100 xu),
+0 = tắt cảnh báo, tối đa 1.000.000 xu (10.000 USD). Lý do: cột hiện tại là `INTEGER`,
+thêm cột `NUMERIC` phải có migration mới (việc của người điều phối) và sẽ tạo hai
+loại đơn vị trong cùng một bảng; lưu xu giữ nguyên kiểu cột, tránh sai số dấu phẩy
+động, và tên khóa nói rõ đơn vị nên không ai đọc 2500 thành 2500 USD. Mỗi
+`SettingSpec` nay có `unit` (`days`/`usd_cents`) và payload `/admin/settings` trả
+`unit` để giao diện biết hiện "ngày" hay "$".
+
+**Thay đổi.**
+- `app_settings`: thêm spec ngân sách, `unit` trên mỗi spec, câu khoảng theo đúng đơn
+  vị ("0.00–10000.00 USD"), từ chối số lẻ bằng thông điệp nêu "xu".
+- `/admin/ai/usage-summary`: thêm `month_estimated_usd`, `month_priced_attempts`,
+  `month_unpriced_attempts`, `month_started_at`, `budget_usd_cents`, `budget_usd`,
+  `budget_exceeded`; mốc tháng là `date_trunc('month', NOW())` của máy chủ DB nên hai
+  người ở hai múi giờ thấy cùng một con số. So sánh bằng `Decimal`, không bằng float.
+- Tab LLM chính: băng cảnh báo `llm-budget-banner` khi ngân sách > 0, nêu "đã vượt"
+  hay "trong mức", kèm số lượt chưa tính được trong tháng (con số là mức tối thiểu).
+- `HrSettings`: ô nhập theo USD (tối đa 2 số lẻ), đổi sang xu trước khi gửi API; câu
+  khoảng, nhãn ô và thông báo lưu đều theo đơn vị của từng cài đặt.
+- Giới hạn chung của `SettingUpdateRequest` nới từ 10.000 lên 1.000.000 (khoảng đúng
+  của từng cài đặt vẫn do `validated_value` quyết định).
+
+**Cảnh báo, không chặn.** Vượt ngân sách không làm lời gọi LLM thất bại — đây là
+lựa chọn có chủ ý: chặn giữa lúc chấm hồ sơ sẽ tạo hồ sơ dở dang và lỗi khó hiểu,
+trong khi mục tiêu của mục này là *nhìn thấy* chi phí.
+
+**Đã chạy.** Backend `pytest backend/tests -q` trên DB local có `TEST_DATABASE_URL` —
+**1205 passed, 0 skipped** (3 test mới: 2 unit cho đơn vị/khoảng, 1 tích hợp cho
+tháng + ngưỡng + quyền); `ruff` sạch. Frontend `type-check` sạch, `eslint` sạch,
+`test:i18n` **6/6**, `test:unit` **299/299** (3 test mới trong `llm-budget.test.cjs`).
+Kiểm ngược ba lần, mỗi lần đỏ đúng test: bỏ điều kiện tháng khỏi tổng tháng; đổi
+`budget_cents > 0` thành `>= 0` (ngân sách 0 thành "luôn vượt"); bỏ phép đổi USD → xu
+ở `HrSettings`.
+
+**Chưa kiểm.** Chưa mở trình duyệt nên chưa thấy băng cảnh báo và ô nhập USD trên màn
+hình thật. Chưa chạy với nhà cung cấp thật: số chi phí vẫn là ước tính từ token × giá,
+không phải hóa đơn. Mốc tháng theo giờ máy chủ DB — máy chủ đặt múi giờ khác người
+dùng thì tháng lệch ở vài giờ đầu/cuối tháng, chưa thử. Ngân sách không chặn lời gọi
+(xem trên). Chưa thử trên Supabase/CI: không có migration mới, nhưng lần đầu chạy
+trên DB chưa có dòng `llm_monthly_budget_usd_cents` thì `load_settings` trả mặc định 0
+(tắt cảnh báo) — nhánh đó mới chỉ kiểm bằng fixture, chưa kiểm trên DB thật.
+
 ## 2026-12-03 — Bỏ tạm nghỉ khóa trong bộ nhớ tiến trình
 
 **Vấn đề.** Cooldown 60 giây giữ trong dict của tiến trình chỉ có tác dụng giữa các

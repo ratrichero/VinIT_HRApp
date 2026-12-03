@@ -8,6 +8,11 @@ Reads are fail-soft: if the settings table is unreachable the shipped default is
 used, because a missing row must never stop HR from seeing their work queue.
 Writes are strict: an unknown key, a non-integer or an out-of-range value is a
 400 with a message that names the setting.
+
+Một dòng ở đây là tiền, không phải ngày (ngân sách LLM). Đơn vị nằm trong
+`unit`, và giá trị vẫn là số nguyên — xu cho tiền — nên cột `value_int` không
+phải đổi kiểu và không cần migration mới; tên khóa cũng ghi rõ đơn vị để không
+ai đọc 2500 thành 2500 USD.
 """
 from __future__ import annotations
 
@@ -26,6 +31,8 @@ class SettingSpec:
     maximum: int
     label: str
     description: str
+    #: "days" hoặc "usd_cents" — quyết định câu khoảng và cách giao diện hiển thị.
+    unit: str = "days"
 
 
 SETTINGS: dict[str, SettingSpec] = {
@@ -49,6 +56,23 @@ SETTINGS: dict[str, SettingSpec] = {
         description=(
             "Hồ sơ đang sàng lọc lâu hơn số ngày này được đếm vào dòng "
             "\"hồ sơ chờ quá N ngày\" trên Dashboard và được tô đậm trong danh sách ứng viên."
+        ),
+    ),
+    # Chi phí LLM là số tiền chứ không phải số ngày, và cột `value_int` chỉ có
+    # số nguyên: lưu bằng xu (1 USD = 100 xu) thay vì thêm cột NUMERIC và một
+    # migration mới. Đơn vị nằm ngay trong tên khóa và trong `unit`, nên không
+    # ai đọc 2500 thành 2500 USD.
+    "llm_monthly_budget_usd_cents": SettingSpec(
+        key="llm_monthly_budget_usd_cents",
+        default=0,
+        minimum=0,
+        maximum=1_000_000,
+        unit="usd_cents",
+        label="Ngân sách LLM hằng tháng (USD)",
+        description=(
+            "Chi phí ước tính của tháng hiện tại (theo giờ máy chủ cơ sở dữ liệu); "
+            "vượt mức này thì tab LLM chính hiện cảnh báo. 0 = tắt cảnh báo. "
+            "Chỉ là cảnh báo: lời gọi LLM không bị chặn."
         ),
     ),
 }
@@ -84,6 +108,13 @@ def get_setting(db, key: str) -> int:
     return load_settings(db)[key]
 
 
+def _range_text(spec: SettingSpec) -> str:
+    """Câu khoảng theo đúng đơn vị: ngày, hoặc USD đọc từ xu."""
+    if spec.unit == "usd_cents":
+        return f"{spec.minimum / 100:.2f}–{spec.maximum / 100:.2f} USD"
+    return f"{spec.minimum}–{spec.maximum} ngày"
+
+
 def validated_value(key: str, value: object) -> int:
     """Return the value as an int, or raise with a message HR can act on."""
     spec = SETTINGS.get(key)
@@ -91,11 +122,11 @@ def validated_value(key: str, value: object) -> int:
         raise SettingError(f"Không có cài đặt nào tên \"{key}\"")
     # bool is an int in Python; True would otherwise become 1 day.
     if isinstance(value, bool) or not isinstance(value, int):
+        if spec.unit == "usd_cents":
+            raise SettingError(f"\"{spec.label}\" phải là số nguyên xu (1 USD = 100 xu)")
         raise SettingError(f"\"{spec.label}\" phải là một số nguyên")
     if not spec.minimum <= value <= spec.maximum:
-        raise SettingError(
-            f"\"{spec.label}\" phải nằm trong khoảng {spec.minimum}–{spec.maximum} ngày"
-        )
+        raise SettingError(f"\"{spec.label}\" phải nằm trong khoảng {_range_text(spec)}")
     return value
 
 
@@ -129,6 +160,9 @@ def public_payload(values: dict[str, int]) -> list[dict]:
             "max": spec.maximum,
             "label": spec.label,
             "description": spec.description,
+            # Giao diện cần biết đơn vị để hiện "ngày" hay "$"; giá trị vẫn
+            # là số nguyên như trong cột `value_int`.
+            "unit": spec.unit,
         }
         for spec in SETTINGS.values()
     ]
