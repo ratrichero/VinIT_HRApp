@@ -266,6 +266,10 @@ export const adminApi = {
   getSettings: () => apiClient.get('/admin/settings'),
   updateSetting: (key: string, value: number) => apiClient.patch(`/admin/settings/${key}`, { value }),
   getLlmUsageSummary: () => apiClient.get('/admin/ai/usage-summary'),
+  // Lịch sử thay đổi cấu hình AI: cùng nguồn với audit_events, có lọc + phân trang.
+  getAiAuditEvents: (params: {
+    days: number; limit: number; offset: number; action?: string; actor_id?: string;
+  }) => apiClient.get('/admin/ai/audit', { params }),
   getLlmOperations: (params: { days: number; limit: number; offset: number }) => apiClient.get('/admin/ai/operations', { params }),
   // Tình trạng quota nhà cung cấp AI: hỏi TRƯỚC khi chấm, thay vì phát hiện
   // qua một hồ sơ có điểm thấp bất thường.

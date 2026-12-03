@@ -2828,6 +2828,59 @@ def test_monthly_llm_budget_warns_only_after_it_is_exceeded(client, seed):
         conn.execute(text("DELETE FROM app_private.llm_usage_attempts"))
 
 
+def test_ai_audit_history_scopes_filters_and_paginates(client, seed):
+    """Lịch sử thay đổi AI: đúng phạm vi, lọc được, phân trang, không lộ metadata lạ."""
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO app_private.user_role_assignments(user_id,role_code) VALUES (:id,'ADMIN')"), {'id': seed['other']})
+        # `audit_events` bị xoá sẵn bởi TRUNCATE positions CASCADE trong fixture,
+        # nên ở đây chỉ cần chèn; bảng append-only không cho DELETE từng dòng.
+        conn.execute(text("""
+            INSERT INTO app_private.audit_events(created_at, actor_user_id, action_type, object_type, outcome, metadata)
+            VALUES (now() - interval '200 days', :hr, 'DISABLE_BGE', 'BGE_ROUTE_SET', 'OFF', NULL),
+                   (now() - interval '3 minutes', :hr, 'CREATE_AI_CONFIG', 'AI_CONFIG', 'DRAFT',
+                    '{"model_name": "m-old", "api_key": "must-not-leak"}'::jsonb),
+                   (now() - interval '2 minutes', :hr, 'ENABLE_AI_CONFIG', 'AI_CONFIG', 'ACTIVE', NULL),
+                   (now() - interval '1 minute', :other, 'UPDATE_APP_SETTING', 'APP_SETTING', 'SUCCESS',
+                    '{"key": "llm_monthly_budget_usd_cents", "from": 0, "to": 2500}'::jsonb),
+                   (now() - interval '1 minute', :other, 'UPDATE_APP_SETTING', 'APP_SETTING', 'SUCCESS',
+                    '{"key": "deadline_soon_days", "from": 7, "to": 14}'::jsonb),
+                   (now() - interval '1 minute', :hr, 'CREATE_DEPARTMENT', 'DEPARTMENT', 'SUCCESS', NULL)
+        """), {'hr': seed['hr'], 'other': seed['other']})
+
+    path = '/v1/admin/ai/audit'
+    admin = headers(seed['other'])
+    assert client.get(path, headers=headers(seed['hr'])).status_code == 403
+
+    listing = client.get(path, headers=admin)
+    assert listing.status_code == 200, listing.text
+    body = listing.json()
+    assert body['total'] == 3, 'chỉ thay đổi AI: không lẫn ngưỡng ngày của HR, phòng ban hay sự kiện 200 ngày trước'
+    assert [event['action_type'] for event in body['events']] == [
+        'UPDATE_APP_SETTING', 'ENABLE_AI_CONFIG', 'CREATE_AI_CONFIG',
+    ], 'mới nhất trước'
+    assert body['filters']['actions'] == [
+        'CREATE_AI_CONFIG', 'ENABLE_AI_CONFIG', 'UPDATE_APP_SETTING',
+    ], 'ô lọc lấy mã thao tác từ dữ liệu, không ghi cứng ở giao diện'
+    assert [actor['actor_name'] for actor in body['filters']['actors']] == ['HR', 'OTHER']
+    assert 'must-not-leak' not in listing.text, 'metadata phải qua danh sách trắng'
+    assert body['events'][-1]['details'] == {'model_name': 'm-old'}
+    assert body['events'][0]['details']['key'] == 'llm_monthly_budget_usd_cents'
+
+    assert client.get(path + '?action=ENABLE_AI_CONFIG', headers=admin).json()['total'] == 1
+    assert client.get(path + '?object_type=APP_SETTING', headers=admin).json()['total'] == 1
+    by_actor = client.get(path + f'?actor_id={seed["hr"]}', headers=admin).json()
+    assert by_actor['total'] == 2 and {e['actor_name'] for e in by_actor['events']} == {'HR'}
+    assert client.get(path + '?days=365', headers=admin).json()['total'] == 4, 'cửa sổ thời gian phải mở được'
+
+    page = client.get(path + '?limit=1&offset=1', headers=admin).json()
+    assert page['total'] == 3 and page['limit'] == 1 and page['offset'] == 1
+    assert [event['action_type'] for event in page['events']] == ['ENABLE_AI_CONFIG']
+    assert page['filters']['actions'], 'danh sách lọc không được thu về đúng một thao tác đang chọn'
+
+    for bad in ('?limit=0', '?offset=-1', '?days=0', '?limit=101'):
+        assert client.get(path + bad, headers=admin).status_code == 422, bad
+
+
 def test_change_hiring_manager_permissions_and_share_history(client, seed):
     new_hm = uid()
     with engine.begin() as conn:

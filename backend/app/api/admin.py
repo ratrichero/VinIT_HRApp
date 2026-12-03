@@ -476,6 +476,136 @@ async def get_llm_usage_summary(current_user: dict = Depends(require_admin_role)
         db.close()
 
 
+# --- Lịch sử thay đổi AI ------------------------------------------------------
+# Câu hỏi cần trả lời: "ai đổi cái gì, khi nào". Dùng đúng `audit_events` — nguồn
+# đã có chuỗi hash — chứ không dựng bảng lịch sử thứ hai để hai nơi lệch nhau.
+
+_AI_AUDIT_OBJECT_TYPES = (
+    "AI_CONFIG", "AI_AUXILIARY_CONFIG", "BGE_ROUTE_SET",
+    "RERANKER_SELECTION", "LTR_SELECTION", "LTR_MODEL",
+)
+# Đổi ngân sách LLM nằm trong bảng cài đặt chung, nên chỉ lấy đúng khóa đó;
+# ngưỡng ngày của HR không phải thay đổi AI.
+_AI_AUDIT_BUDGET_KEY = "llm_monthly_budget_usd_cents"
+# Chỉ những khóa này được trả ra: metadata là JSONB tự do, trả nguyên là mở
+# đường cho một khóa bí mật lọt ra giao diện sau này.
+_AI_AUDIT_METADATA_KEYS = (
+    "provider_name", "model_name", "model_version", "artifact_sha256",
+    "key", "from", "to", "reason", "mode", "bge_config_id",
+)
+
+
+def _ai_audit_details(metadata: Any) -> dict:
+    if not isinstance(metadata, dict):
+        return {}
+    return {
+        key: metadata[key]
+        for key in _AI_AUDIT_METADATA_KEYS
+        if metadata.get(key) is not None
+    }
+
+
+@router.get("/ai/audit")
+def list_ai_audit_events(
+    action: str | None = Query(default=None, max_length=64),
+    object_type: str | None = Query(default=None, max_length=64),
+    actor_id: UUID | None = None,
+    days: int = Query(default=90, ge=1, le=3650),
+    limit: int = Query(default=10, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
+    current_user: dict = Depends(require_admin_role),
+):
+    """Lịch sử thay đổi cấu hình AI, mới nhất trước, có lọc và phân trang.
+
+    Bộ lọc chỉ thu hẹp trong phạm vi thay đổi AI: sự kiện của vị trí, hồ sơ hay
+    ngưỡng ngày của HR không lọt vào đây dù cùng bảng. `filters` trả danh sách
+    thao tác và người thực hiện đang có để giao diện khỏi ghi cứng mã thao tác —
+    mã mới thêm sau này vẫn chọn được.
+    """
+    db = SessionLocal()
+    try:
+        # Hai chuỗi điều kiện: `scope` là phạm vi AI + cửa sổ thời gian + lọc
+        # object_type (đúng cái mà danh sách lựa chọn cần), `conditions` thêm
+        # lọc thao tác và người thực hiện (chỉ dùng cho trang đang xem). Nếu
+        # danh sách lựa chọn cũng lọc theo `action` thì chọn xong một thao tác
+        # là ô chọn còn đúng một dòng.
+        scope = """
+            e.created_at > NOW() - make_interval(days => :days)
+              AND ((e.object_type = ANY(:object_types))
+                   OR (e.object_type = 'APP_SETTING' AND e.metadata->>'key' = :budget_key))
+              AND (:object_type IS NULL OR e.object_type = :object_type)
+        """
+        conditions = scope + """
+              AND (:action IS NULL OR e.action_type = :action)
+              AND (:actor_id IS NULL OR e.actor_user_id = CAST(:actor_id AS uuid))
+        """
+        params = {
+            "object_types": list(_AI_AUDIT_OBJECT_TYPES),
+            "budget_key": _AI_AUDIT_BUDGET_KEY,
+            "days": days,
+            "object_type": object_type,
+            "action": action,
+            "actor_id": str(actor_id) if actor_id else None,
+            "limit": limit,
+            "offset": offset,
+        }
+        total = db.execute(
+            text(f"SELECT count(*) FROM app_private.audit_events e WHERE {conditions}"), params
+        ).scalar_one()
+        rows = db.execute(text(f"""
+            SELECT e.event_id, e.created_at, e.action_type, e.object_type, e.object_id,
+                   e.outcome, e.actor_user_id, p.display_name AS actor_name, e.metadata
+            FROM app_private.audit_events e
+            LEFT JOIN app_private.user_profiles p ON p.user_id = e.actor_user_id
+            WHERE {conditions}
+            ORDER BY e.created_at DESC, e.event_id DESC
+            LIMIT :limit OFFSET :offset
+        """), params).mappings().all()
+        actions = db.execute(text(f"""
+            SELECT DISTINCT e.action_type
+            FROM app_private.audit_events e
+            WHERE {scope}
+            ORDER BY 1
+        """), params).scalars().all()
+        actors = db.execute(text(f"""
+            SELECT e.actor_user_id, p.display_name AS actor_name
+            FROM app_private.audit_events e
+            LEFT JOIN app_private.user_profiles p ON p.user_id = e.actor_user_id
+            WHERE {scope} AND e.actor_user_id IS NOT NULL
+            GROUP BY e.actor_user_id, p.display_name
+            ORDER BY p.display_name NULLS LAST, e.actor_user_id
+        """), params).mappings().all()
+        return {
+            "events": [
+                {
+                    "event_id": str(row["event_id"]),
+                    "created_at": row["created_at"],
+                    "action_type": row["action_type"],
+                    "object_type": row["object_type"],
+                    "object_id": str(row["object_id"]) if row["object_id"] else None,
+                    "outcome": row["outcome"],
+                    "actor_user_id": str(row["actor_user_id"]) if row["actor_user_id"] else None,
+                    "actor_name": row["actor_name"],
+                    "details": _ai_audit_details(row["metadata"]),
+                }
+                for row in rows
+            ],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "filters": {
+                "actions": list(actions),
+                "actors": [
+                    {"actor_user_id": str(row["actor_user_id"]),
+                     "actor_name": row["actor_name"]}
+                    for row in actors
+                ],
+            },
+        }
+    finally:
+        db.close()
+
+
 @router.get("/ai/quota-health")
 async def get_llm_quota_health(
     hours: int = Query(default=24, ge=1, le=720),

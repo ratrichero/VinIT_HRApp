@@ -9,6 +9,45 @@ nhánh đang làm, (3) push lên nhánh đó. Nhánh chung duy nhất của dự
 `freebuff/1434fda45407dc1a68600843` (nhánh `feature/ux-finish-application` đã được
 bỏ; nội dung của nó nằm trọn trong nhánh chung).
 
+## 2026-12-03 — Lịch sử thay đổi AI đọc từ `audit_events`
+
+**Vấn đề.** Hệ thống ghi mọi thay đổi cấu hình AI vào `app_private.audit_events` (có
+chuỗi hash), nhưng không có chỗ nào **đọc** ra: muốn biết "ai đổi model lúc 3 giờ sáng"
+thì phải vào database. Kiểm toán mà chỉ ghi thì là bằng chứng không ai tra được.
+
+**Thay đổi.**
+- `GET /admin/ai/audit` (chỉ ADMIN): `action`, `object_type`, `actor_id`, `days` (mặc
+  định 90, 1–3650), `limit` (1–100), `offset`. Trả `events`, `total`, `limit`,
+  `offset`, và `filters` gồm danh sách thao tác + người thực hiện đang có để giao
+  diện khỏi ghi cứng mã thao tác (mã mới vẫn chọn được).
+- Phạm vi: `AI_CONFIG`, `AI_AUXILIARY_CONFIG`, `BGE_ROUTE_SET`, `RERANKER_SELECTION`,
+  `LTR_SELECTION`, `LTR_MODEL`, cộng đúng một dòng `APP_SETTING` có
+  `metadata->>'key' = 'llm_monthly_budget_usd_cents'`. Ngưỡng ngày của HR, phòng ban
+  hay hồ sơ không lọt vào "lịch sử AI".
+- Metadata qua danh sách trắng 10 khóa (`provider_name`, `model_name`,
+  `model_version`, `artifact_sha256`, `key`, `from`, `to`, `reason`, `mode`,
+  `bge_config_id`) — metadata là JSONB tự do, trả nguyên là mở đường cho một khóa bí
+  mật lọt ra giao diện sau này.
+- `AiAuditHistory.tsx` trong tab LLM chính: bảng Thời điểm · Người thực hiện · Thao tác ·
+  Đối tượng · Chi tiết · Kết quả, lọc theo thao tác/người/khoảng thời gian, 10 dòng một
+  trang, đổi bộ lọc thì về trang đầu. Mã thao tác lạ in nguyên mã thay vì ẩn dòng.
+
+**Đã chạy.** Backend `pytest backend/tests -q` trên DB local có `TEST_DATABASE_URL` —
+**1206 passed, 0 skipped** (1 test tích hợp mới: phạm vi, lọc, phân trang, 422 và
+metadata không lộ); `ruff` sạch. Frontend `type-check` sạch, `eslint` sạch,
+`test:unit` **303/303** (4 test mới trong `ai-audit-history.test.cjs`), `test:i18n`
+**6/6**. Kiểm ngược ba lần, mỗi lần đỏ đúng test: bỏ nhánh ngân sách khỏi phạm vi;
+trả `metadata` nguyên thay vì qua danh sách trắng; bỏ `offset + PAGE_SIZE` ở nút Tiếp.
+
+**Chưa kiểm.** Chưa mở trình duyệt nên chưa thấy bảng, bộ lọc và nút phân trang trên
+màn hình thật. Chưa đo hiệu năng trên bảng audit lớn: có `idx_audit_time`
+(`created_at DESC`), `idx_audit_actor` và `idx_audit_object`, nhưng chưa chạy
+`EXPLAIN` với dữ liệu thật. Tên người lấy từ `user_profiles.display_name`; tài khoản
+không có profile thì hiện UUID. Bộ lọc người dùng hiện `actor_name` nếu có, không có
+email. `total` và danh sách lọc là hai truy vấn riêng nên một sự kiện chen vào giữa
+lúc tải có thể làm lệch tạm thời — chưa xử lý. Chưa chạy `verify_audit_chain` cùng
+lúc với đọc.
+
 ## 2026-12-03 — Ngân sách LLM hằng tháng bằng USD và cảnh báo khi vượt
 
 **Vấn đề.** Tab LLM chính chỉ hiện tổng chi phí ước tính từ trước tới nay, không có

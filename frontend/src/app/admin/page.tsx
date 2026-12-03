@@ -20,6 +20,7 @@ import LlmOperations from './LlmOperations';
 import LlmRouteCard, { type LlmRoute } from './LlmRouteCard';
 import AiQuality from './AiQuality';
 import QuotaHealth from './QuotaHealth';
+import AiAuditHistory from './AiAuditHistory';
 import HrSettings from './HrSettings';
 import TestDataPurge from './TestDataPurge';
 
@@ -569,6 +570,7 @@ export default function AdminPage() {
             </CardContent></Card>
           </Grid>
           </Grid>
+          <AiAuditHistory />
           </Box>
           <Box role="tabpanel" id="panel-aux" aria-labelledby="tab-aux" hidden={section !== 'aux'}>
           <Alert severity="info" sx={{ mb: 3 }}>{t("Model phụ không nằm trong chuỗi LLM chính. BGE lo tìm kiếm ngữ nghĩa và reranker sắp lại bằng chứng; LTR xếp hạng ứng viên. Mỗi phần bật/tắt độc lập và không thay đổi model chính.")}</Alert>
