@@ -7,6 +7,7 @@ import {
 } from '@mui/material';
 import { useI18n } from '@/i18n/I18nProvider';
 import { adminApi } from '@/lib/api';
+import { errorDetail } from '@/lib/apiError';
 
 /**
  * HR thresholds that used to be constants in the backend.
@@ -44,7 +45,7 @@ export default function HrSettings() {
       setSettings(response.data.settings);
       setDrafts(Object.fromEntries(response.data.settings.map((s: Setting) => [s.key, String(s.value)])));
     } catch (err: any) {
-      setError(err.response?.data?.detail || t('Không tải được cài đặt.'));
+      setError(errorDetail(err, t('Không tải được cài đặt.')));
     } finally {
       setLoading(false);
     }
@@ -71,7 +72,7 @@ export default function HrSettings() {
       setSavedAt(previous => ({ ...previous, [setting.key]: new Date().toLocaleTimeString(dateLocale) }));
       setSuccess(t('Đã lưu “{0}”: {1} ngày. Dashboard và danh sách ứng viên dùng con số này ngay lần tải sau.', setting.label, value));
     } catch (err: any) {
-      setError(err.response?.data?.detail || t('Không lưu được cài đặt.'));
+      setError(errorDetail(err, t('Không lưu được cài đặt.')));
     } finally {
       setSavingKey(null);
     }

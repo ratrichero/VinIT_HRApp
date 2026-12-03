@@ -9,6 +9,33 @@ nhánh đang làm, (3) push lên nhánh đó. Nhánh chung duy nhất của dự
 `freebuff/1434fda45407dc1a68600843` (nhánh `feature/ux-finish-application` đã được
 bỏ; nội dung của nó nằm trọn trong nhánh chung).
 
+## 2026-12-03 — `errorDetail` ở mọi chỗ bắt lỗi của khu quản trị
+
+**Vấn đề.** Trước đây chỉ thẻ nhà cung cấp (`LlmRouteCard`) dùng `errorDetail`; mọi chỗ
+bắt lỗi khác vẫn gán thẳng `err.response?.data?.detail`. Lỗi 422 của FastAPI là mảng
+object, nên một lần lưu sai định dạng (API key quá dài, giá sai kiểu) là React ném "Objects
+are not valid as a React child" và mất luôn thông báo thật — ở cả form LLM chính, form cài
+đặt HR, form dọn dữ liệu test lẫn các trang tài khoản/phòng ban/nhóm vị trí. Riêng
+`QuotaHealth` còn không đọc `detail`, chỉ hiện một câu cố định.
+
+**Thay đổi.**
+- `admin/page.tsx` (12 chỗ: tải cấu hình, lưu/kích hoạt/hoàn tác cấu hình, kết nối thử,
+  lưu nháp BGE, chọn chuỗi BGE, reranker, tắt BGE, duyệt/chọn LTR) và `HrSettings` (tải,
+  lưu), `TestDataPurge`, `users`, `departments`, `job-families`: thay bằng
+  `errorDetail(err, câu dự phòng)`.
+- `QuotaHealth`: đổi `catch` trần thành `catch (err: any)` và hiện `detail` của máy chủ
+  trước câu dự phòng — lần này có thêm thông tin, không chỉ đổi cách hiển thị.
+- Câu dự phòng vẫn bọc `t(...)` như cũ nên bản dịch không đổi; `en.json` không sửa.
+
+**Đã chạy.** Frontend `type-check` sạch, `eslint` sạch trên 7 file đã sửa, `test:i18n`
+**6/6**, `test:unit` **296/296**. `grep -rn "data?.detail" src/app/admin` không còn dòng nào
+ngoài `lib/apiError.ts`.
+
+**Chưa kiểm.** Không thêm test mới: test chặn hiện có (`api-error.test.cjs`) chỉ đọc
+`LlmRouteCard.tsx`, nên gỡ `errorDetail` ở các file còn lại sẽ **không** làm test đỏ —
+chưa có kiểm ngược cho phần này. Không mở trình duyệt nên chưa thấy màn hình 422 thật;
+backend không đổi nên không chạy lại pytest.
+
 ## 2026-12-03 — Tạm nghỉ khóa lỗi, tách lưu nháp, lỗi API đọc được
 
 **Vấn đề.** (a) Khóa vừa bị 401/403/429 bị thử lại ngay ở tác vụ kế tiếp. (b) "Lưu thẻ"

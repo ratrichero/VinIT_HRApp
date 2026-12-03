@@ -10,6 +10,7 @@ import AddIcon from '@mui/icons-material/Add';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { useI18n } from '@/i18n/I18nProvider';
 import { jobFamiliesApi } from '@/lib/api';
+import { errorDetail } from '@/lib/apiError';
 
 type JobFamily = {
   job_family_id: string;
@@ -39,7 +40,7 @@ export default function AdminJobFamiliesPage() {
       const response = await jobFamiliesApi.list(true);
       setItems(response.data);
     } catch (err: any) {
-      setError(err.response?.data?.detail || t('Không thể tải danh sách nhóm vị trí.'));
+      setError(errorDetail(err, t('Không thể tải danh sách nhóm vị trí.')));
     } finally { setLoading(false); }
   }, [t]);
 
@@ -68,7 +69,7 @@ export default function AdminJobFamiliesPage() {
       setOpen(false);
       await load();
     } catch (err: any) {
-      setDialogError(err.response?.data?.detail || t('Không lưu được nhóm vị trí.'));
+      setDialogError(errorDetail(err, t('Không lưu được nhóm vị trí.')));
     } finally { setSaving(false); }
   };
 
@@ -82,7 +83,7 @@ export default function AdminJobFamiliesPage() {
       await load();
     } catch (err: any) {
       // 409 khi nhóm còn vị trí đang dùng — câu của máy chủ đã nói rõ số lượng.
-      setError(err.response?.data?.detail || t('Không đổi được trạng thái nhóm vị trí.'));
+      setError(errorDetail(err, t('Không đổi được trạng thái nhóm vị trí.')));
     }
   };
 

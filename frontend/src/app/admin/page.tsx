@@ -12,6 +12,7 @@ import {
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { adminApi } from '@/lib/api';
+import { errorDetail } from '@/lib/apiError';
 import { moveRoute } from '@/lib/orderedRoutes';
 import { formatUsd } from '@/lib/llmCost';
 import { diffVersionSnapshots, latestUndoTarget, type VersionDiffKey } from '@/lib/llmVersionHistory';
@@ -136,7 +137,7 @@ export default function AdminPage() {
         setFallbackApproved(false);
       }
     } catch (err: any) {
-      setError(err.response?.data?.detail || t("Không thể tải cấu hình AI và trạng thái hàng đợi."));
+      setError(errorDetail(err, t("Không thể tải cấu hình AI và trạng thái hàng đợi.")));
     } finally { setLoading(false); }
   }, [t]);
   useEffect(() => { load(); }, [load]);
@@ -188,7 +189,7 @@ export default function AdminPage() {
       if (activateNow) await adminApi.enableAiConfig(created.data.config_id);
       await load({ llm: true });
       setSuccess(t(activateNow ? "Đã kích hoạt phiên bản cấu hình. Tác vụ đang chạy tiếp tục dùng cấu hình đã ghim." : "Đã lưu cấu hình LLM bản nháp."));
-    } catch (err: any) { setError(err.response?.data?.detail || t("Không thể kích hoạt cấu hình AI.")); }
+    } catch (err: any) { setError(errorDetail(err, t("Không thể kích hoạt cấu hình AI."))); }
     finally { setSaving(false); }
   };
   const testConnection = async () => {
@@ -211,7 +212,7 @@ export default function AdminPage() {
       });
       setTestResult(response.data);
     } catch (err: any) {
-      setTestResult({ ok: false, message: err.response?.data?.detail || "Không thể kiểm tra kết nối tới nhà cung cấp." });
+      setTestResult({ ok: false, message: errorDetail(err, "Không thể kiểm tra kết nối tới nhà cung cấp.") });
     } finally { setTesting(false); }
   };
   const saveBgeDraft = async () => {
@@ -221,7 +222,7 @@ export default function AdminPage() {
         api_base: bgeBase.trim(), ...(bgeKey ? { api_key: bgeKey } : {}), dimension: 1024,
         index_version: bgeIndex.trim(), top_k: 5, min_similarity: 0.35 });
       setBgeKey(''); await load({}); setSuccess(t("Đã lưu bản nháp BGE; runtime chưa thay đổi."));
-    } catch (err: any) { setError(err.response?.data?.detail || t("Không thể lưu bản nháp BGE.")); }
+    } catch (err: any) { setError(errorDetail(err, t("Không thể lưu bản nháp BGE."))); }
     finally { setSaving(false); }
   };
   const saveBgeRouteSet = async () => {
@@ -232,7 +233,7 @@ export default function AdminPage() {
       await adminApi.selectBgeRouteSet({ route_config_ids: bgeRouteIds, destinations_approved: bgeApproved });
       await load({ bge: true });
       setSuccess(t("Đã bật BGE trong database; trạng thái thực tế của worker chưa được xác minh."));
-    } catch (err: any) { setError(err.response?.data?.detail || t("Không thể chọn chuỗi BGE.")); }
+    } catch (err: any) { setError(errorDetail(err, t("Không thể chọn chuỗi BGE."))); }
     finally { setSaving(false); }
   };
   const changeReranker = async (enable: boolean) => {
@@ -243,7 +244,7 @@ export default function AdminPage() {
       else await adminApi.disableReranker();
       await load({});
       setSuccess(t("Đã cập nhật reranker trong database; trạng thái worker chưa được xác minh."));
-    } catch (err: any) { setError(err.response?.data?.detail || t("Không thể cập nhật reranker.")); }
+    } catch (err: any) { setError(errorDetail(err, t("Không thể cập nhật reranker."))); }
     finally { setSaving(false); }
   };
 
@@ -253,7 +254,7 @@ export default function AdminPage() {
       setSaving(true); setError(null); setSuccess(null);
       await adminApi.disableBge(); await load({});
       setSuccess(t("Đã tắt BGE trong database; yêu cầu đang chạy có thể vẫn hoàn tất."));
-    } catch (err: any) { setError(err.response?.data?.detail || t("Không thể tắt BGE.")); }
+    } catch (err: any) { setError(errorDetail(err, t("Không thể tắt BGE."))); }
     finally { setSaving(false); }
   };
   const reviewLtr = async (version: string, action: 'approve' | 'reject') => {
@@ -261,7 +262,7 @@ export default function AdminPage() {
       setSaving(true); setError(null); setSuccess(null);
       await adminApi.reviewLtrModel(version, action, ltrReason.trim());
       setLtrReason(''); await load({}); setSuccess(t("Đã ghi nhận đánh giá model LTR."));
-    } catch (err: any) { setError(err.response?.data?.detail || t("Không thể đánh giá model LTR.")); }
+    } catch (err: any) { setError(errorDetail(err, t("Không thể đánh giá model LTR."))); }
     finally { setSaving(false); }
   };
   const selectLtr = async (mode: 'OFF' | 'SHADOW' | 'ACTIVE') => {
@@ -273,7 +274,7 @@ export default function AdminPage() {
       setSaving(true); setError(null); setSuccess(null);
       await adminApi.selectLtr({ mode, reason: ltrReason.trim(), ...(mode !== 'OFF' ? { model_version: ltrVersion, shadow_approved: ltrShadowApproved, active_approved: ltrActiveApproved } : {}) });
       setLtrReason(''); await load({}); setSuccess(t("Đã ghi lựa chọn LTR trong database; trạng thái worker chưa được xác minh."));
-    } catch (err: any) { setError(err.response?.data?.detail || t("Không thể chọn cấu hình LTR.")); }
+    } catch (err: any) { setError(errorDetail(err, t("Không thể chọn cấu hình LTR."))); }
     finally { setSaving(false); }
   };
   const chainIds = () => (config?.fallbacks || [])
@@ -324,7 +325,7 @@ export default function AdminPage() {
       await adminApi.enableAiConfig(undoTarget.config_id);
       await load({ llm: true });
       setSuccess(t("Đã hoàn tác về phiên bản trước; tác vụ đang chạy giữ cấu hình đã ghim."));
-    } catch (err: any) { setError(err.response?.data?.detail || t("Không thể hoàn tác cấu hình AI.")); }
+    } catch (err: any) { setError(errorDetail(err, t("Không thể hoàn tác cấu hình AI."))); }
     finally { setSaving(false); }
   };
 
@@ -333,7 +334,7 @@ export default function AdminPage() {
     try {
       setSaving(true); setError(null); setSuccess(null);
       await adminApi.enableAiConfig(id); await load({ llm: true }); setSuccess(t("Đã kích hoạt phiên bản cấu hình."));
-    } catch (err: any) { setError(err.response?.data?.detail || t("Không thể kích hoạt cấu hình AI.")); }
+    } catch (err: any) { setError(errorDetail(err, t("Không thể kích hoạt cấu hình AI."))); }
     finally { setSaving(false); }
   };
 

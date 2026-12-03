@@ -9,6 +9,7 @@ import {
 } from '@mui/material';
 import { useI18n } from '@/i18n/I18nProvider';
 import { testDataApi } from '@/lib/api';
+import { errorDetail } from '@/lib/apiError';
 
 /**
  * Dọn dữ liệu test — dùng trong lúc phát triển, không phải nghiệp vụ HR.
@@ -95,7 +96,7 @@ export default function TestDataPurge() {
       setScopes(response.data.scopes);
       setPhrase(response.data.confirmation_phrase);
     } catch (err: any) {
-      setError(err.response?.data?.detail || t('Không tải được danh sách nhóm dữ liệu.'));
+      setError(errorDetail(err, t('Không tải được danh sách nhóm dữ liệu.')));
     } finally {
       setLoadingScopes(false);
     }
@@ -117,7 +118,7 @@ export default function TestDataPurge() {
       const response = await testDataApi.preview(selected);
       setPreview(response.data);
     } catch (err: any) {
-      setError(err.response?.data?.detail || t('Không đếm được dữ liệu.'));
+      setError(errorDetail(err, t('Không đếm được dữ liệu.')));
     } finally {
       setPreviewing(false);
     }
@@ -131,7 +132,7 @@ export default function TestDataPurge() {
       setPreview(null);
       setTyped('');
     } catch (err: any) {
-      setError(err.response?.data?.detail || t('Không xoá được dữ liệu.'));
+      setError(errorDetail(err, t('Không xoá được dữ liệu.')));
     } finally {
       setRunning(false);
     }

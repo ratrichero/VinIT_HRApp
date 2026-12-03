@@ -8,6 +8,7 @@ import {
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { useI18n } from '@/i18n/I18nProvider';
 import { adminApi } from '@/lib/api';
+import { errorDetail } from '@/lib/apiError';
 
 type QuotaRoute = {
   provider: string;
@@ -61,8 +62,8 @@ export default function QuotaHealth() {
     try {
       const response = await adminApi.getLlmQuotaHealth({ hours: window });
       setData(response.data);
-    } catch {
-      setError('Không đọc được tình trạng quota.');
+    } catch (err: any) {
+      setError(errorDetail(err, 'Không đọc được tình trạng quota.'));
     } finally {
       setLoading(false);
     }

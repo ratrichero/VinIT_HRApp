@@ -10,6 +10,7 @@ import AddIcon from '@mui/icons-material/Add';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { useI18n } from '@/i18n/I18nProvider';
 import { adminApi } from '@/lib/api';
+import { errorDetail } from '@/lib/apiError';
 import { getCurrentUser } from '@/lib/meCache';
 
 type Role = 'ADMIN' | 'HR_LEAD' | 'HR_RECRUITER' | 'HIRING_MANAGER' | 'VIEWER';
@@ -65,7 +66,7 @@ export default function AdminUsersPage() {
       getCurrentUser(),
     ]).then(([response, me]) => {
       if (active) { setItems(response.data.items); setHasMore(response.data.has_more); setCurrentUser(me.user_id ?? ''); }
-    }).catch((err: any) => { if (active) setError(err.response?.data?.detail || t("Không thể tải danh sách tài khoản.")); })
+    }).catch((err: any) => { if (active) setError(errorDetail(err, t("Không thể tải danh sách tài khoản."))); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [search, roleFilter, statusFilter, page, revision, t]);
@@ -103,7 +104,7 @@ export default function AdminUsersPage() {
         setSuccess(t("Đã tạo tài khoản. Hãy chuyển mật khẩu tạm thời qua kênh an toàn; người dùng phải đổi khi đăng nhập."));
       }
       resetForm(); setPage(1); setRevision(value => value + 1);
-    } catch (err: any) { setDialogError(err.response?.data?.detail || t("Không thể lưu tài khoản.")); }
+    } catch (err: any) { setDialogError(errorDetail(err, t("Không thể lưu tài khoản."))); }
     finally { setSaving(false); }
   };
   const openReset = (account: Account) => {
@@ -123,7 +124,7 @@ export default function AdminUsersPage() {
       setResetTarget(null); setResetPassword(''); setResetConfirm('');
       setSuccess(t("Đã đặt lại mật khẩu. Hãy chuyển mật khẩu tạm thời qua kênh an toàn; thành viên phải đổi khi đăng nhập lại."));
       setRevision(value => value + 1);
-    } catch (err: any) { setResetError(err.response?.data?.detail || t("Không thể đặt lại mật khẩu.")); }
+    } catch (err: any) { setResetError(errorDetail(err, t("Không thể đặt lại mật khẩu."))); }
     finally { setResetting(false); }
   };
   const roleChips = (account: Account) => <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>

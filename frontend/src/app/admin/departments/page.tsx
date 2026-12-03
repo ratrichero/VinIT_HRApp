@@ -10,6 +10,7 @@ import AddIcon from '@mui/icons-material/Add';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { useI18n } from '@/i18n/I18nProvider';
 import { departmentsApi } from '@/lib/api';
+import { errorDetail } from '@/lib/apiError';
 import type { Department } from '@/types';
 
 const renderCode = (codeFormat: string, sequence: number) =>
@@ -37,7 +38,7 @@ export default function AdminDepartmentsPage() {
       const response = await departmentsApi.list(true);
       setItems(response.data);
     } catch (err: any) {
-      setError(err.response?.data?.detail || t("Không thể tải danh sách phòng ban."));
+      setError(errorDetail(err, t("Không thể tải danh sách phòng ban.")));
     } finally {
       setLoading(false);
     }
@@ -87,7 +88,7 @@ export default function AdminDepartmentsPage() {
       resetForm();
       await load();
     } catch (err: any) {
-      setDialogError(err.response?.data?.detail || t("Không thể lưu phòng ban."));
+      setDialogError(errorDetail(err, t("Không thể lưu phòng ban.")));
     } finally {
       setSaving(false);
     }
@@ -102,7 +103,7 @@ export default function AdminDepartmentsPage() {
       setSuccess(t("Đã xóa phòng ban."));
       await load();
     } catch (err: any) {
-      setError(err.response?.data?.detail || t("Không thể xóa phòng ban."));
+      setError(errorDetail(err, t("Không thể xóa phòng ban.")));
     }
   };
 
